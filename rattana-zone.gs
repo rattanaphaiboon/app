@@ -9,7 +9,7 @@
  *  4) เอา URL /exec ไปใส่ CONFIG.gasUrl ในแอป
  * แก้โค้ดครั้งต่อไป: Deploy ▸ Manage deployments ▸ ✏️ ▸ New version (URL เดิม)
  */
-var VERSION = '2.5';
+var VERSION = '2.6';
 var DATA_SHEET_ID = '1dfC9rOa4_jsiINEMSn6MDYrgh-wWH7ZnoruRRjnz3f0'; // ชีต "พื้นที่รับผิดชอบ" (หลังบ้านแอปนี้)
 var REG_SHEET_ID = '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ'; // ทะเบียนพนักงาน
 var CLIENT_ID = '615875645128-gasjjvkt6lu8g449cbnhl40k1pu25r0b.apps.googleusercontent.com';
@@ -27,6 +27,8 @@ var T = {
                                     'สถานะ (open/taken/submitted/done/rejected/cancel)', 'ผู้รับงาน', 'รหัสผู้รับงาน', 'เวลารับ(ms)', 'รูปก่อนทำ', 'รูปหลังทำ', 'เวลาส่ง(ms)', 'ระยะจากจุด(ม.)', 'ผู้ตรวจ', 'เวลาตรวจ(ms)', 'หมายเหตุ'] },
   REWARDS: { name: 'ของรางวัล', head: ['id', 'ชื่อรางวัล', 'รายละเอียด', 'แต้มที่ใช้', 'ไอคอน', 'รูป', 'เปิดให้แลก', 'จำนวนคงเหลือ (ว่าง=ไม่จำกัด)', 'แก้ไขล่าสุด', 'แก้ไขโดย', 'เริ่มแลกได้ (ว่าง=ทันที)', 'แลกได้ถึง (ว่าง=ไม่หมดเขต)', 'ศูนย์ที่แลกได้ (เช่น W1,W2 · ว่าง=ทุกศูนย์)'] },
   REDEEMS: { name: 'แลกรางวัล', head: ['id', 'เวลาขอ(ms)', 'รหัสพนักงาน', 'ชื่อ', 'ศูนย์', 'รหัสรางวัล', 'ชื่อรางวัล', 'แต้ม', 'สถานะ (pending/given/rejected)', 'รหัสคูปอง', 'ผู้ดำเนินการ', 'เวลาดำเนินการ(ms)', 'หมายเหตุ'] },
+  SPOTS:  { name: 'จุดเก็บอุปกรณ์', head: ['id', 'สถานที่', 'ไอคอน', 'ชื่อจุดเก็บ', 'อุปกรณ์ที่เก็บที่นี่ (JSON)', 'พิกัด (lat,lng,±ม.)', 'ใช้งาน', 'แก้ไขเมื่อ', 'แก้ไขโดย'] },
+  STOWS:  { name: 'เก็บเข้าที่', head: ['id', 'จุดเก็บ', 'อุปกรณ์', 'วันที่', 'เวลา(ms)', 'รหัสพนักงาน', 'ชื่อ', 'ระยะจากจุด (ม.)'] },
   ISSUES: { name: 'ปัญหา', head: ['id', 'โซน', 'วันที่', 'เวลา(ms)', 'ผู้แจ้ง', 'ปัญหา', 'รูป', 'สถานะ', 'วิธีแก้', 'วันที่แก้', 'ผู้ปิดงาน', 'ติดต่อกลับ (ผู้แจ้งภายนอก)'] }
 };
 
@@ -301,7 +303,14 @@ function boot_(u) {
   var rewards = rewards_().filter(function (x) { return u.r === 'hr' || (x.on && (!x.ws.length || x.ws.indexOf(u.w) >= 0)); });
   var jFrom = Date.now() - 70 * 864e5;
   var jobs = rows_(T.JOBS).filter(function (r) { return r[0] && (+r[9] >= jFrom || /open|taken|submitted/.test(r[10])); }).map(jobObj_);
-  return { ok: true, today: today_(), user: u, sites: sites, zones: zones, people: people_(), checks: checks, audits: audits, issues: issues, grants: grants, jobs: jobs, rewards: rewards, redeems: redeems, earned: earned_() };
+  var spots = rows_(T.SPOTS).filter(function (r) { return r[0] && r[6] !== false && String(r[6]) !== 'FALSE'; }).map(function (r) {
+    return { id: String(r[0]), site: String(r[1]), icon: String(r[2] || '🗄️'), name: String(r[3]), items: pj_(r[4], []), loc: locP_(r[5]) };
+  });
+  var sFrom = daysAgo_(7);
+  var stows = rows_(T.STOWS).filter(function (r) { return r[0] && dstr_(r[3]) >= sFrom; }).map(function (r) {
+    return { id: String(r[0]), spotId: String(r[1]), item: String(r[2]), date: dstr_(r[3]), time: +r[4] || 0, by: String(r[6]), dist: r[7] === '' || r[7] == null ? null : +r[7] };
+  });
+  return { ok: true, today: today_(), user: u, sites: sites, zones: zones, spots: spots, stows: stows, people: people_(), checks: checks, audits: audits, issues: issues, grants: grants, jobs: jobs, rewards: rewards, redeems: redeems, earned: earned_() };
 }
 // ───── 🎁 แต้มสะสมทั้งหมด (กติกาเดียวกับในแอป) · ของรางวัล · คำขอแลก ─────
 function minOf_(t) { var s = Utilities.formatDate(new Date(+t), 'Asia/Bangkok', 'H:m').split(':'); return +s[0] * 60 + +s[1]; }
@@ -406,6 +415,34 @@ function act_(a, b, u) {
       }
       sh_(T.ZONES).getRange(zr > 0 ? zr : sh_(T.ZONES).getLastRow(), 9).setNumberFormat('@').setValue(clean_(z.due) || '10.00');
       return { id: row[0] };
+    }
+    // ───── 🗄️ จุดเก็บอุปกรณ์: หัวหน้าตั้งจุด+รายการอุปกรณ์ · ใครก็สแกน QR ที่จุดแล้วแตะ "เก็บเข้าที่" ─────
+    case 'spotSave': {
+      need_(b.t, 'mgr'); var sp = b.spot || {}; canCenter_(u, siteCenter_(sp.site));
+      if (!clean_(sp.name)) throw new Error('ใส่ชื่อจุดเก็บ');
+      var its = (Array.isArray(sp.items) ? sp.items : []).map(clean_).filter(String).slice(0, 60);
+      if (!its.length) throw new Error('ใส่อุปกรณ์ที่เก็บที่นี่อย่างน้อย 1 อย่าง');
+      var spr = sp.id ? findRow_(T.SPOTS, sp.id) : -1, sid2 = sp.id;
+      if (spr < 0) { var pre = clean_(sp.site).toUpperCase() + '-ST', mx = 0;
+        rows_(T.SPOTS).forEach(function (x) { var m = String(x[0]).match(/-ST(\d+)$/); if (String(x[0]).indexOf(pre) === 0 && m) mx = Math.max(mx, +m[1]); });
+        sid2 = pre + ('0' + (mx + 1)).slice(-2); }
+      var srow = [sid2, sp.site, clean_(sp.icon) || '🗄️', clean_(sp.name), JSON.stringify(its), locS_(sp.loc), true, now, u.n];
+      if (spr > 0) sh_(T.SPOTS).getRange(spr, 1, 1, srow.length).setValues([srow]); else sh_(T.SPOTS).appendRow(srow);
+      return { id: sid2 };
+    }
+    case 'spotDel': {
+      need_(b.t, 'mgr'); var sdr = findRow_(T.SPOTS, b.id); if (sdr < 0) throw new Error('ไม่พบจุดเก็บนี้');
+      canCenter_(u, siteCenter_(sh_(T.SPOTS).getRange(sdr, 2).getValue())); sh_(T.SPOTS).getRange(sdr, 7).setValue(false); return {};
+    }
+    case 'stow': {
+      var str = findRow_(T.SPOTS, b.spotId); if (str < 0) throw new Error('ไม่พบจุดเก็บนี้');
+      var sv = sh_(T.SPOTS).getRange(str, 1, 1, T.SPOTS.head.length).getValues()[0], sl = locP_(sv[5]), sits = pj_(sv[4], []);
+      if (sits.indexOf(clean_(b.item)) < 0) throw new Error('อุปกรณ์นี้ไม่ได้เก็บที่จุดนี้');
+      // มีพิกัดจุดเก็บ → ต้องส่งระยะมา และต้องอยู่ใกล้จุด (กันกดจากที่อื่น)
+      if (sl) { if (b.dist === '' || b.dist == null || !isFinite(+b.dist)) throw new Error('เปิด GPS ก่อน แล้วสแกนที่จุดเก็บอีกครั้ง');
+        if (+b.dist > Math.max(50, (+b.acc || 0) + 20)) throw new Error('ต้องสแกนที่จุดเก็บเท่านั้น (ตอนนี้ห่างประมาณ ' + Math.round(+b.dist) + ' ม.)'); }
+      var wid = nextId_('S'); sh_(T.STOWS).appendRow([wid, b.spotId, clean_(b.item), d, Date.now(), u.c, u.n, distV_(b.dist)]);
+      return { id: wid };
     }
     // ───── 📋 กระดานงาน & 🙋 อาสา (แต้มนับเมื่อหัวหน้าตรวจรูปแล้ว) ─────
     case 'jobPost': {
