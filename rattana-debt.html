@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v6.72</title>
+<title>Rattana ยอดหนี้คงค้าง v6.73</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -940,7 +940,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v6.72</span>
+      <span class="app-ver">v6.73</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -1459,6 +1459,36 @@ let viewRows = [];       // filtered + sorted rows
 let pendingDocNos = new Set(); // doc nos in Payment Log (รอตรวจสอบ)
 let payRowsByDocNo = new Map(); // v6.30: docNo → [{amount,date,time,staff,method,bank,payDate,partial,imgs}] จาก Payment Log
 let partialDocNos = new Set(); // doc nos marked "ยอดไม่เต็ม" — don't grey out
+/* v6.73: ใบ "ยอดไม่เต็ม" ขาดอีกเท่าไร — ระวังร้านที่จ่ายรวมหลายใบ (สลิปเดียวครอบหลายบิล รวมใบลดหนี้ติดลบ)
+   รวมบิลที่ผูกกันผ่านการจ่าย (จ่ายรวม/จ่ายหลายรอบ) เป็นก้อนเดียว → ขาด = ยอดบิลทั้งก้อน − ยอดที่จ่ายมาทุกครั้ง
+   ยอดบิลใช้ยอดคงค้างในชีทหนี้ · ถ้ามีบิลในก้อนที่หายจากชีทหนี้แล้ว → ไม่คิดตัวเลข (กันบอกผิด) */
+let payGroups = [];   // [{docs:[...], amount}] 1 แถว Payment Log = 1 ก้อน
+function partialShort(docNo){
+  const comp = new Set([docNo]), used = new Set();
+  for (let grew = true; grew; ){
+    grew = false;
+    payGroups.forEach((g, i) => {
+      if (used.has(i) || !g.docs.some(d => comp.has(d))) return;
+      used.add(i); grew = true;
+      g.docs.forEach(d => comp.add(d));
+    });
+  }
+  let bills = 0, paid = 0; const missing = [], parts = [];
+  comp.forEach(d => {
+    const rs = allRows.filter(r => r.docNo === d);
+    if (!rs.length){ missing.push(d); return; }
+    const a = rs.reduce((s, r) => s + r.amount, 0);
+    bills += a; parts.push({ doc: d, amount: a });
+  });
+  used.forEach(i => { paid += payGroups[i].amount; });
+  bills = Math.round(bills * 100) / 100; paid = Math.round(paid * 100) / 100;
+  return { docs: [...comp], parts, bills, paid, short: Math.round((bills - paid) * 100) / 100, missing };
+}
+function partialShortLabel(docNo){   // ต่อท้ายป้าย: " · ขาด 30,000.00 (รวม 3 ใบ)"
+  const s = partialShort(docNo);
+  if (s.missing.length || !s.paid || s.short <= 0) return '';
+  return ` · ขาด ${fmtBaht(s.short)}${s.docs.length > 1 ? ` (รวม ${s.docs.length} ใบ)` : ''}`;
+}
 let payDateByDocNo = new Map(); // docNo → "วันที่เงินจะเข้า" (โอน/เช็ค)
 let payLogRowIndex = new Map(); // docNo → first matching row's _rowIdx (for status display)
 let slipsByDocNo = new Map();   // v6.5: docNo → [{url,amount,date,time,staff,method,bank,partial}] — โชว์สลิปในการ์ดขายเชื่อ
@@ -2182,6 +2212,7 @@ async function loadPaymentLog(){
     payDateByDocNo = new Map();
     slipsByDocNo = new Map();
     payRowsByDocNo = new Map();
+    payGroups = [];   // v6.73
     rows.forEach((r, i) => {
       // Try both column name variants + read raw values by any key containing เลข
       let docCell = r['เลขเอกสาร'] || r['เลขที่เอกสาร'] || '';
@@ -2214,7 +2245,9 @@ async function loadPaymentLog(){
         bank: String(r['ธนาคารผู้โอน'] || '').trim(), payDate, partial: isPartial, imgs,
         src: String(r['แหล่งที่มา'] || r['Dashboard'] || '').trim(),
       };
-      docCell.split(',').map(d => d.trim()).filter(Boolean).forEach(d => {
+      const _docs = docCell.split(',').map(d => d.trim()).filter(Boolean);   // v6.73: จ่าย 1 ครั้งครอบบิลไหนบ้าง (จ่ายรวม = หลายใบ)
+      if (_docs.length) payGroups.push({ docs: _docs, amount: payMeta.amount });
+      _docs.forEach(d => {
         const pr = payRowsByDocNo.get(d) || []; pr.push(payMeta); payRowsByDocNo.set(d, pr);
         pendingDocNos.add(d);
         if (isPartial) partialDocNos.add(d);
@@ -3317,7 +3350,7 @@ function renderTable(){
       ? `<span class="badge-pending pay-info-link" onclick="event.stopPropagation();openPayInfo('${escapeAttr(r.docNo)}')" title="กดดูว่าจ่ายมาแบบไหน${payDate ? escapeAttr(' · วันที่เงินจะเข้า '+payDate) : ''}">🕐 รอตรวจสอบ${payDateSuffix} 🔍</span>`
       : '';
     const partialBadge = isPartial
-      ? `<span class="badge-partial pay-info-link" onclick="event.stopPropagation();openPayInfo('${escapeAttr(r.docNo)}')" title="${escapeAttr('กดดูว่าจ่ายมาแบบไหน · บัญชี mark ว่ายอดไม่เต็ม — ตามเก็บเพิ่ม' + (payDate ? ' · วันที่เงินจะเข้า '+payDate : ''))}">⚠️ ยอดไม่เต็ม${payDateSuffix} 🔍</span>`
+      ? `<span class="badge-partial pay-info-link" onclick="event.stopPropagation();openPayInfo('${escapeAttr(r.docNo)}')" title="${escapeAttr('กดดูว่าจ่ายมาแบบไหน · บัญชี mark ว่ายอดไม่เต็ม — ตามเก็บเพิ่ม' + (payDate ? ' · วันที่เงินจะเข้า '+payDate : ''))}">⚠️ ยอดไม่เต็ม${partialShortLabel(r.docNo)}${payDateSuffix} 🔍</span>`
       : '';
     // Collection plan chip
     const plan = collectionPlans.get(r.docNo);
@@ -6883,6 +6916,19 @@ function piDate(s){   // 2026-11-02 10:28:43 → 02/11/2026 10:28
   return m ? `${m[3]}/${m[2]}/${m[1]}${m[4] ? ' ' + m[4] + ':' + m[5] : ''}` : escapeHtml(s || '');
 }
 
+function piShortHtml(docNo){   // v6.73: กล่องคิดยอดขาด โชว์ที่มาให้บัญชีตรวจทานได้
+  const s = partialShort(docNo);
+  const red = v => `<span style="color:#c0392b;font-weight:700">${v}</span>`;
+  const head = `<div style="font-weight:700;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)">🧮 ยอดที่ยังขาด${s.docs.length > 1 ? ` — จ่ายรวม ${s.docs.length} ใบ` : ''}</div>`;
+  if (s.missing.length) return head + `<div class="pi-note">คิดให้ไม่ได้ — บิล ${escapeHtml(s.missing.join(', '))} ไม่อยู่ในยอดหนี้แล้ว (อาจตัดไปแล้ว) ให้บัญชีเช็คเอง</div>`;
+  return head
+    + s.parts.map(p => piRow(escapeHtml(p.doc) + (p.doc === docNo ? ' (ใบนี้)' : ''), fmtBaht(p.amount) + ' บาท')).join('')
+    + (s.docs.length > 1 ? piRow('รวมยอดบิล', fmtBaht(s.bills) + ' บาท') : '')
+    + piRow('จ่ายมาแล้ว', '− ' + fmtBaht(s.paid) + ' บาท')
+    + (s.short > 0 ? piRow('ขาดอีก', red(fmtBaht(s.short) + ' บาท'))
+                   : piRow('ขาดอีก', 'ไม่ขาด (จ่ายมาเท่ากับหรือเกินยอดบิล — ตรวจอีกที)'));
+}
+
 async function openPayInfo(docNo){
   docNo = String(docNo || '').trim();
   if (!docNo) return;
@@ -6905,7 +6951,7 @@ async function openPayInfo(docNo){
       p.partial ? piRow('สถานะ', '<span style="color:#c0392b">⚠️ บัญชี mark ยอดไม่เต็ม</span>') : '',
       p.imgs && p.imgs.length ? `<div class="pi-imgs">${p.imgs.map((u, k) => piImg(u, 'สลิป ' + (k + 1))).join('')}</div>` : '',
     ].join('')).join('')
-  }</div>`;
+  }${partialDocNos.has(docNo) ? piShortHtml(docNo) : ''}</div>`;
   $('payInfoBody').innerHTML = appHtml + `<div class="pi-sec" id="piDman"><h4>🚚 คนขับบันทึกใน D-Man</h4><div class="pi-note">⏳ กำลังดึงข้อมูลจาก D-Man...</div></div>`;
 
   // ส่วนที่ 1 (D-Man) — ต้องไปถามชีท
