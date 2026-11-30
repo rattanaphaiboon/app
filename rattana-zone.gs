@@ -9,7 +9,7 @@
  *  4) เอา URL /exec ไปใส่ CONFIG.gasUrl ในแอป
  * แก้โค้ดครั้งต่อไป: Deploy ▸ Manage deployments ▸ ✏️ ▸ New version (URL เดิม)
  */
-var VERSION = '2.6';
+var VERSION = '2.7';
 var DATA_SHEET_ID = '1dfC9rOa4_jsiINEMSn6MDYrgh-wWH7ZnoruRRjnz3f0'; // ชีต "พื้นที่รับผิดชอบ" (หลังบ้านแอปนี้)
 var REG_SHEET_ID = '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ'; // ทะเบียนพนักงาน
 var CLIENT_ID = '615875645128-gasjjvkt6lu8g449cbnhl40k1pu25r0b.apps.googleusercontent.com';
@@ -393,8 +393,8 @@ function act_(a, b, u) {
       return { id: aid };
     }
     case 'saveZone': {
-      // ทุกคนเพิ่มโซนใหม่ในศูนย์ตัวเองได้ · แก้โซนเดิมต้องเป็นหัวหน้างานขึ้นไป
-      var z = b.zone || {}; if (z.id) need_(b.t, 'mgr'); canCenter_(u, siteCenter_(z.site));
+      // เพิ่ม/แก้โซน: เฉพาะหัวหน้างาน (ศูนย์ตัวเอง) และ HR
+      var z = b.zone || {}; need_(b.t, 'mgr'); canCenter_(u, siteCenter_(z.site));
       if (!clean_(z.name)) throw new Error('ไม่มีชื่อโซน');
       var row = [z.id, z.site, clean_(z.area), clean_(z.icon) || '🧹', clean_(z.name), JSON.stringify(z.items || []), clean_(z.owner), clean_(z.backup),
                  clean_(z.due) || '10.00', clean_(z.freq) || 'ทุกวัน', z.rota ? JSON.stringify(z.rota) : '', !!z.before, true, now, u.n,
@@ -578,7 +578,7 @@ function act_(a, b, u) {
       sh_(T.SITES).appendRow([sid, b.w, clean_(b.name), JSON.stringify(b.areas || [])]); return { id: sid };
     }
     case 'setAreas': {
-      canCenter_(u, siteCenter_(b.site));
+      need_(b.t, 'mgr'); canCenter_(u, siteCenter_(b.site));
       var sr = findRow_(T.SITES, b.site); if (sr < 0) throw new Error('ไม่พบสถานที่');
       if (u.r === 'emp') {   // พนักงานเพิ่มพื้นที่ได้ แต่ลบ/เปลี่ยนรหัสพื้นที่เดิมไม่ได้
         var cur = pj_(sh_(T.SITES).getRange(sr, 4).getValue(), []), curC = pj_(sh_(T.SITES).getRange(sr, 5).getValue(), {});
