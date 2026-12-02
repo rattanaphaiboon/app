@@ -306,6 +306,11 @@
     $('#f_branch').addEventListener('change', (e) => localStorage.setItem(LS.branch, e.target.value));
     renderVoiceGrid();
     $('#scriptText').maxLength = b.maxTtsChars || 2500;
+    $('[data-count-for]').forEach((c) => {
+      const f = $('#' + c.dataset.countFor);
+      const show = () => { c.textContent = `${f.value.length.toLocaleString('th-TH')} / ${f.maxLength.toLocaleString('th-TH')} ตัวอักษร`; };
+      f.addEventListener('input', show); show();
+    });
 
     $('#speed').addEventListener('input', (e) => { $('#speedOut').textContent = `${Number(e.target.value).toFixed(2)}×`; updateScriptMeta(); });
     $('#scriptText').addEventListener('input', () => { updateScriptMeta(); if ($('#scriptText').value.trim()) unlock(3); });
