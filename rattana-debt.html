@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v6.78</title>
+<title>Rattana ยอดหนี้คงค้าง v6.79</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -947,7 +947,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v6.78</span>
+      <span class="app-ver">v6.79</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -5540,6 +5540,7 @@ function getCheckedNetAmount(){
 function addPayRow(defaultAmt){
   const id = ++payRowCount;
   payRowData[id] = { method:'เงินสด', amount: defaultAmt || 0, files:[], payDate:'' };
+  setTimeout(() => { try { slipOcrWorker().catch(() => {}); } catch (e) {} }, 800);   // v6.79: โหลดตัวอ่านสลิปรอไว้ก่อน แนบแล้วอ่านได้ทันที
   const row = document.createElement('div');
   row.className = 'pay-row';
   row.id = 'payRow_' + id;
@@ -5610,7 +5611,7 @@ function onPayMethodChange(id, method){
     if (dateInput) dateInput.value = '';
   }
   updatePayTotals();
-  if (method === 'โอน') slipOcrRun(id); else { const o = $('payOcr_' + id); if (o){ o.innerHTML = ''; o.className = 'pay-ocr'; } }
+  if (!payRowData[id].ocrSwitching){ payRowData[id].methodTouched = true; slipOcrRun(id); }   // v6.79: โอน = อ่าน · เงินสด = อ่านเงียบๆ · เช็ค = ล้างกล่อง
 }
 
 function onPayDateChange(id, val){
@@ -5702,9 +5703,11 @@ async function slipOcrRun(id){
   const r = payRowData[id], box = $('payOcr_' + id);
   if (!r || !box) return;
   const files = r.files || [];
-  if (r.method !== 'โอน' || !files.length){ box.innerHTML = ''; box.className = 'pay-ocr'; return; }
+  // v6.79: แนบตอนยังเป็น "เงินสด" (ค่าเริ่มต้น) ก็อ่านเลย — ถ้าเจอทั้งยอด+วันที่ = สลิปโอน → สลับเป็น "โอน" ให้เอง / ไม่เจอ = รูปเงินสด เงียบไว้
+  const quiet = r.method === 'เงินสด' && !r.methodTouched;   // คนเลือกเงินสดเอง → ไม่ไปสลับให้
+  if ((r.method !== 'โอน' && !quiet) || !files.length){ r.ocrTok = (r.ocrTok || 0) + 1; box.innerHTML = ''; box.className = 'pay-ocr'; return; }
   const tok = r.ocrTok = (r.ocrTok || 0) + 1;
-  const stale = () => !payRowData[id] || payRowData[id].ocrTok !== tok;
+  const stale = () => !payRowData[id] || payRowData[id].ocrTok !== tok || (!quiet && payRowData[id].method !== 'โอน');
   box.className = 'pay-ocr';
   box.textContent = '🔎 กำลังอ่านสลิป' + (files.length > 1 ? ` ${files.length} ใบ` : '') + '… (ครั้งแรกอาจช้าหน่อย)';
   let sum = 0, miss = 0, date = null;
@@ -5719,6 +5722,7 @@ async function slipOcrRun(id){
     }
   } catch (err) {
     if (stale()) return;
+    if (quiet){ box.innerHTML = ''; box.className = 'pay-ocr'; return; }
     box.className = 'pay-ocr warn';
     box.textContent = '⚠️ อ่านสลิปไม่ได้ (เน็ตหรือรูปมีปัญหา) — กรอกยอดและวันที่เอง';
     return;
@@ -5726,6 +5730,18 @@ async function slipOcrRun(id){
   if (stale()) return;
   sum = Math.round(sum * 100) / 100;
   const parts = [];
+  let switched = false;
+  if (quiet){
+    if (payRowData[id].method !== 'เงินสด') return;            // คนเปลี่ยนวิธีระหว่างอ่าน — รอบใหม่จัดการเอง
+    if (miss === files.length || !date){ box.innerHTML = ''; box.className = 'pay-ocr'; return; }
+    const sel = document.querySelector('#payRow_' + id + ' .pay-method-sel');
+    if (sel) sel.value = 'โอน';
+    r.ocrSwitching = true;
+    try { onPayMethodChange(id, 'โอน'); } finally { r.ocrSwitching = false; }
+    r.ocrTok = tok;                                           // ให้รอบนี้ยังเป็นรอบล่าสุด
+    switched = true;
+  }
+  if (switched) parts.push('📱 เป็นสลิปโอน — เปลี่ยนวิธีชำระเป็น "โอน" ให้แล้ว');
   if (date && !r.dateTouched){
     const di = $('payDate_' + id);
     if (di){ di.value = date; r.payDate = date; }
