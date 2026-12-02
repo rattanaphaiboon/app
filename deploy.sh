@@ -16,6 +16,8 @@ PAGES_URL="https://rattanaphaiboon.github.io/app"
 
 # ⬇️ เพิ่มแอปใหม่ตรงนี้
 APPS=(
+  rattana-shirt-survey.html
+  rattana-shirt-survey.gs
   rattana-voice.html
   rattana-newhire.html
   rattana-supply-lite.html
@@ -65,6 +67,12 @@ APPS=(
   rattana-360.gs
   rattana-first7.html
   rattana-first7.gs
+  rattana-first7.webmanifest
+  first7-icon.svg
+  first7-icon-32.png
+  first7-icon-180.png
+  first7-icon-192.png
+  first7-icon-512.png
   rattana-clip.html
   rattana-emergency.html
   rattana-emergency.gs
@@ -102,7 +110,19 @@ APPS=(
   rattana-manpower.gs
   rattana-manpower-data.json
   rattana-manpower-team.html
-  rattana-line-register.html
+  rattana-manpower.webmanifest
+  rattana-manpower-team.webmanifest
+  manpower-icon.svg
+  manpower-icon-32.png
+  manpower-icon-180.png
+  manpower-icon-192.png
+  manpower-icon-512.png
+  team-icon.svg
+  team-icon-32.png
+  team-icon-180.png
+  team-icon-192.png
+  team-icon-512.png
+  rattana-staff-line.html
   rattana-coffee.html
   rattana-coffee.webmanifest
   coffee-icon-32.png
@@ -113,6 +133,18 @@ APPS=(
   rattana-truck-advance.html
   rattana-zone.html
   rattana-zone.gs
+  zone-icon.svg
+  zone-icon-32.png
+  zone-icon-180.png
+  zone-icon-192.png
+  zone-icon-512.png
+  rattana-hr-chat.html
+  rattana-hr-chat.webmanifest
+  hr-chat-icon.svg
+  hr-chat-icon-32.png
+  hr-chat-icon-180.png
+  hr-chat-icon-192.png
+  hr-chat-icon-512.png
 )
 
 DRY=0
