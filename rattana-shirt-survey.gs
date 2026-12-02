@@ -1,4 +1,4 @@
-// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.3
+// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.4
 // หน้าเว็บ: https://rattanaphaiboon.github.io/app/rattana-shirt-survey.html
 //
 // ══════════════ วิธีติดตั้ง (ทำครั้งเดียว) ══════════════
@@ -16,7 +16,7 @@
 //    ③ แท็บ LINE_USERS — คนที่ลงทะเบียน LINE OA แล้ว: รูปโปรไฟล์ + ใช้แทนเมื่อไม่พบใน ①②
 //    ④ แท็บ ข้อมูลพนักงาน ในชีตนี้ — สำรองสุดท้าย
 
-var VERSION = '1.3';
+var VERSION = '1.4';
 var SHEET_ID = '1h13PV02z4r-r1uUtZ9DQCxnMIMkBPJwQpytY1Pm-oqY';
 var TAB = 'APP สำรวจพนักงาน 2027';
 var LOCAL_EMP_TAB = 'ข้อมูลพนักงาน';
@@ -28,7 +28,7 @@ var SIZES = { 'S': 36, 'M': 38, 'L': 40, 'XL': 42, '2XL': 44, '3XL': 46, '4XL': 
   '6XL': 54, '7XL': 56, '8XL': 58, '9XL': 60, '10XL': 62 };
 var HEADERS = ['เวลาส่ง', 'รหัสพนักงาน', 'ชื่อ-สกุล', 'ชื่อเล่น', 'ศูนย์ (W)', 'บริษัท', 'แผนก', 'ตำแหน่ง',
   'เริ่มงาน', 'อายุงาน', 'Size', 'รอบอกเสื้อ (นิ้ว)', 'รอบอกตัวจริง (นิ้ว)', 'หมายเหตุ', 'พบในทะเบียน',
-  'LINE OA', 'ส่งครั้งที่'];
+  'LINE OA', 'ส่งครั้งที่', 'ภาษา'];
 var I_SIZE = 10, I_COUNT = 16;   // 0-based
 
 function ss_() { return SpreadsheetApp.openById(SHEET_ID); }
@@ -189,7 +189,7 @@ function doPost(e) {
       ? [now_(), id, emp.name, emp.nick, emp.wh, emp.company, emp.dept, emp.pos, emp.startTxt, emp.tenure]
       : [now_(), id, clean_(m.name), clean_(m.nick), clean_(m.wh), '', '', '', '', ''];
     row = row.concat([size, other ? '' : SIZES[size], clean_(d.chest), String(d.note || '').slice(0, 500),
-      emp ? emp.src : 'ไม่พบ (กรอกเอง)', emp && emp.line ? emp.line : 'ยังไม่ลงทะเบียน', 1]);
+      emp ? emp.src : 'ไม่พบ (กรอกเอง)', emp && emp.line ? emp.line : 'ยังไม่ลงทะเบียน', 1, d.lang === 'พม่า' ? 'พม่า' : 'ไทย']);
     lock.waitLock(20000);
     var sh = sheet_(), r = prevRow_(sh, id), updated = false;
     if (r) { row[I_COUNT] = (Number(sh.getRange(r, I_COUNT + 1).getValue()) || 1) + 1; sh.getRange(r, 1, 1, row.length).setValues([row]); updated = true; }
