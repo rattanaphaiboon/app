@@ -306,7 +306,7 @@
     $('#f_branch').addEventListener('change', (e) => localStorage.setItem(LS.branch, e.target.value));
     renderVoiceGrid();
     $('#scriptText').maxLength = b.maxTtsChars || 2500;
-    $('[data-count-for]').forEach((c) => {
+    $$('[data-count-for]').forEach((c) => {
       const f = $('#' + c.dataset.countFor);
       const show = () => { c.textContent = `${f.value.length.toLocaleString('th-TH')} / ${f.maxLength.toLocaleString('th-TH')} ตัวอักษร`; };
       f.addEventListener('input', show); show();
@@ -881,8 +881,11 @@
       UI.state($('#bootErr'), 'error', { title: 'เปิดแอปไม่สำเร็จ', message: e.message, retry: () => location.reload() });
       return;
     }
-    refreshBranchSelects();
-    initCreate();
+    // A bug in one page must never leave the whole app blank.
+    try { refreshBranchSelects(); initCreate(); } catch (e) {
+      console.error('[initCreate]', e);
+      UI.alert({ type: 'error', title: 'หน้าสร้างเสียงโหลดไม่สมบูรณ์', message: 'เมนูอื่นยังใช้ได้ กรุณาแจ้งผู้ดูแลระบบ' });
+    }
     window.addEventListener('hashchange', go);
     go();
   }
