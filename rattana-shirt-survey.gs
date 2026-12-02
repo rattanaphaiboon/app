@@ -1,4 +1,4 @@
-// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.9
+// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.10
 // หน้าเว็บ: https://rattanaphaiboon.github.io/app/rattana-shirt-survey.html
 //
 // ══════════════ วิธีติดตั้ง (ทำครั้งเดียว) ══════════════
@@ -16,7 +16,7 @@
 //    ③ แท็บ LINE_USERS — คนที่ลงทะเบียน LINE OA แล้ว: รูปโปรไฟล์ + ใช้แทนเมื่อไม่พบใน ①②
 //    ④ แท็บ ข้อมูลพนักงาน ในชีตนี้ — สำรองสุดท้าย
 
-var VERSION = '1.9';
+var VERSION = '1.10';
 var SHEET_ID = '1h13PV02z4r-r1uUtZ9DQCxnMIMkBPJwQpytY1Pm-oqY';
 var TAB = 'APP สำรวจพนักงาน 2027';
 var LOCAL_EMP_TAB = 'ข้อมูลพนักงาน';
@@ -167,6 +167,7 @@ function team_(supName) {
     if (iQ >= 0 && clean_(v[r][iQ])) continue;
     if (iSt >= 0 && !/active/i.test(clean_(v[r][iSt]))) continue;
     if (iW >= 0 && clean_(v[r][iW]).toUpperCase() === 'STATION') continue;   // STATION ไม่สำรวจเสื้อ
+    if (iDp >= 0 && /^(บริหาร|ฝึกงาน)$/.test(clean_(v[r][iDp]))) continue;   // บริหาร / ฝึกงาน ไม่สำรวจเสื้อ
     people.push({ id: id, name: clean_(v[r][iNm]), nick: iNk >= 0 ? clean_(v[r][iNk]) : '', wh: iW >= 0 ? clean_(v[r][iW]).toUpperCase() : '',
       dept: iDp >= 0 ? clean_(v[r][iDp]) : '', sup: nameKey_(v[r][iSup]), thai: iNat < 0 || !/พม่า|เมียนมา|myanmar/i.test(clean_(v[r][iNat])),
       supName: clean_(v[r][iSup]) });
