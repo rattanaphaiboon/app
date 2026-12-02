@@ -1,4 +1,4 @@
-// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.7
+// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.8
 // หน้าเว็บ: https://rattanaphaiboon.github.io/app/rattana-shirt-survey.html
 //
 // ══════════════ วิธีติดตั้ง (ทำครั้งเดียว) ══════════════
@@ -16,7 +16,7 @@
 //    ③ แท็บ LINE_USERS — คนที่ลงทะเบียน LINE OA แล้ว: รูปโปรไฟล์ + ใช้แทนเมื่อไม่พบใน ①②
 //    ④ แท็บ ข้อมูลพนักงาน ในชีตนี้ — สำรองสุดท้าย
 
-var VERSION = '1.7';
+var VERSION = '1.8';
 var SHEET_ID = '1h13PV02z4r-r1uUtZ9DQCxnMIMkBPJwQpytY1Pm-oqY';
 var TAB = 'APP สำรวจพนักงาน 2027';
 var LOCAL_EMP_TAB = 'ข้อมูลพนักงาน';
@@ -150,6 +150,51 @@ function findEmp_(id) {
   delete emp.start;
   return emp;
 }
+// ── ทีมของหัวหน้า/ผจก.: ทุกคนที่ "ชื่อหัวหน้างาน" (Sheet1) ชี้มาที่คนนี้ รวมลูกทีมของลูกทีมต่อลงไป ──
+// คืน null ถ้าไม่ใช่หัวหน้าของใคร · pending = ยังไม่กรอก (มี line=false ถ้าคนไทยยังไม่ลง LINE)
+function nameKey_(s) { return clean_(s).replace(/\s+/g, ''); }
+function team_(supName) {
+  var sh = SpreadsheetApp.openById(REG_SHEET_ID).getSheetByName(REG_TAB);
+  var v = sh.getDataRange().getValues(), H = v[0].map(clean_);
+  var c = function (n) { return H.indexOf(n); };
+  var iId = c('รหัสพนักงาน'), iNm = c('ชื่อ - สกุล'), iNk = c('ชื่อเล่น'), iW = c('W'), iDp = c('แผนก'), iSt = c('Status'),
+    iSup = c('ชื่อหัวหน้างาน'), iNat = c('สัญชาติ'), iQ = c('วัน/เดือน/ปี ลาออก');
+  if (iSup < 0) return null;
+  var people = [];
+  for (var r = 1; r < v.length; r++) {
+    var id = clean_(v[r][iId]);
+    if (!/^\d+$/.test(id)) continue;
+    if (iQ >= 0 && clean_(v[r][iQ])) continue;
+    if (iSt >= 0 && !/active/i.test(clean_(v[r][iSt]))) continue;
+    people.push({ id: id, name: clean_(v[r][iNm]), nick: iNk >= 0 ? clean_(v[r][iNk]) : '', wh: iW >= 0 ? clean_(v[r][iW]).toUpperCase() : '',
+      dept: iDp >= 0 ? clean_(v[r][iDp]) : '', sup: nameKey_(v[r][iSup]), thai: iNat < 0 || !/พม่า|เมียนมา|myanmar/i.test(clean_(v[r][iNat])),
+      supName: clean_(v[r][iSup]) });
+  }
+  // ไล่ลงทีละชั้น (กันวนด้วย seen)
+  var seen = {}, members = [], queue = [nameKey_(supName)], me = nameKey_(supName);
+  while (queue.length) {
+    var k = queue.shift();
+    people.forEach(function (p) {
+      if (p.sup === k && !seen[p.id] && nameKey_(p.name) !== me) { seen[p.id] = 1; members.push(p); queue.push(nameKey_(p.name)); }
+    });
+  }
+  if (!members.length) return null;
+  // กรอกแล้ว = มีรหัสในแท็บผลสำรวจ
+  var done = {}, a = sheet_(), n = a.getLastRow();
+  if (n > 1) a.getRange(2, 2, n - 1, 1).getDisplayValues().forEach(function (x) { if (x[0]) done[norm_(x[0])] = 1; });
+  // ลง LINE แล้ว
+  var lineOk = {};
+  try {
+    var ls = SpreadsheetApp.openById(REG_SHEET_ID).getSheetByName(LINE_TAB), lv = ls.getDataRange().getValues(), LH = lv[0].map(clean_);
+    var lc = LH.indexOf('รหัสพนักงาน'), ls2 = LH.indexOf('สถานะ');
+    for (var j = 1; j < lv.length; j++) if (clean_(lv[j][lc]) && (ls2 < 0 || !clean_(lv[j][ls2]) || /ลงทะเบียนแล้ว/.test(lv[j][ls2]))) lineOk[norm_(lv[j][lc])] = 1;
+  } catch (e) {}
+  var pending = members.filter(function (p) { return !done[norm_(p.id)]; }).map(function (p) {
+    return { id: p.id, name: p.name, nick: p.nick, wh: p.wh, dept: p.dept, via: p.supName, line: !p.thai || !!lineOk[norm_(p.id)] };
+  });
+  pending.sort(function (x, y) { return (x.dept + x.name).localeCompare(y.dept + y.name, 'th'); });
+  return { total: members.length, done: members.length - pending.length, pending: pending };
+}
 function prevRow_(sh, id) {
   var n = sh.getLastRow(); if (n < 2) return null;
   var ids = sh.getRange(2, 2, n - 1, 1).getDisplayValues(), key = norm_(id);
@@ -167,7 +212,12 @@ function doGet(e) {
       if (!emp) return out_({ ok: true, found: false });
       var sh = sheet_(), r = prevRow_(sh, p.id), prev = null;
       if (r) { var row = sh.getRange(r, 1, 1, HEADERS.length).getDisplayValues()[0]; prev = { at: row[0], size: row[I_SIZE] }; }
-      return out_({ ok: true, found: true, emp: emp, prev: prev });
+      var team = null; try { if (emp.src === 'ทะเบียนพนักงาน') team = team_(emp.name); } catch (te) {}
+      return out_({ ok: true, found: true, emp: emp, prev: prev, team: team });
+    }
+    if (p.action === 'team') {   // ปุ่ม "รีเฟรช" ในหน้าต่างรายชื่อทีม
+      var e2 = p.id ? findEmp_(p.id) : null;
+      return out_({ ok: true, team: e2 && e2.src === 'ทะเบียนพนักงาน' ? team_(e2.name) : null });
     }
     return out_({ ok: false, error: 'unknown action' });
   } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
