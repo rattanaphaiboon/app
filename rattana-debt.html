@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v6.79</title>
+<title>Rattana ยอดหนี้คงค้าง v6.80</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -947,7 +947,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v6.79</span>
+      <span class="app-ver">v6.80</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -5707,6 +5707,7 @@ async function slipOcrRun(id){
   const quiet = r.method === 'เงินสด' && !r.methodTouched;   // คนเลือกเงินสดเอง → ไม่ไปสลับให้
   if ((r.method !== 'โอน' && !quiet) || !files.length){ r.ocrTok = (r.ocrTok || 0) + 1; box.innerHTML = ''; box.className = 'pay-ocr'; return; }
   const tok = r.ocrTok = (r.ocrTok || 0) + 1;
+  r.ocrRes = null;
   const stale = () => !payRowData[id] || payRowData[id].ocrTok !== tok || (!quiet && payRowData[id].method !== 'โอน');
   box.className = 'pay-ocr';
   box.textContent = '🔎 กำลังอ่านสลิป' + (files.length > 1 ? ` ${files.length} ใบ` : '') + '… (ครั้งแรกอาจช้าหน่อย)';
@@ -5742,6 +5743,7 @@ async function slipOcrRun(id){
     switched = true;
   }
   if (switched) parts.push('📱 เป็นสลิปโอน — เปลี่ยนวิธีชำระเป็น "โอน" ให้แล้ว');
+  r.ocrRes = { sum, miss, n: files.length, date };   // v6.80: เก็บไว้เช็คตอนกดบันทึก
   if (date && !r.dateTouched){
     const di = $('payDate_' + id);
     if (di){ di.value = date; r.payDate = date; }
@@ -5762,7 +5764,7 @@ async function slipOcrRun(id){
       cls = Math.abs(sum - getCheckedNetAmount()) < 0.01 ? 'ok' : 'warn';
     } else {
       cls = 'warn';
-      parts.push(`⚠️ ยอดในสลิป ฿${fmtBaht(sum)} ไม่ตรงกับที่กรอก ฿${fmtBaht(cur)}${missTxt}<button onclick="slipOcrUseAmt(${id},${sum})">ใช้ยอดในสลิป</button>`);
+      parts.push(`⚠️ ยอดในสลิป ฿${fmtBaht(sum)} ไม่ตรงกับที่กรอก ฿${fmtBaht(cur)}${missTxt}<button onclick="slipOcrUseAmt(${id},${sum})">ใช้ยอดในสลิป</button><br><b>ถ้าบันทึกทั้งที่ไม่ตรง ระบบจะแจ้งฝ่ายบัญชี</b>`);
     }
   }
   if (dateTxt) parts.push(`📅 วันที่ในสลิป ${dateTxt}` + (r.dateTouched && r.payDate !== date ? ' <b>(ไม่ตรงกับวันที่ที่เลือก)</b>' : ''));
@@ -5778,7 +5780,21 @@ function slipOcrUseAmt(id, v){
   ai.value = Number(v).toFixed(2); r.amount = Number(v);
   updatePayTotals();
   const box = $('payOcr_' + id), btn = box && box.querySelector('button');
-  if (btn){ btn.remove(); box.className = 'pay-ocr ok'; box.innerHTML = box.innerHTML.replace(/^⚠️ ยอดในสลิป ([^ ]+) ไม่ตรงกับที่กรอก [^<]*/, '✅ ใช้ยอดในสลิป $1 แล้ว'); }
+  if (btn){ btn.remove(); box.className = 'pay-ocr ok'; box.innerHTML = box.innerHTML.replace(/⚠️ ยอดในสลิป ([^ ]+) ไม่ตรงกับที่กรอก [^<]*(<br><b>ถ้าบันทึกทั้งที่ไม่ตรง[^<]*<\/b>)?/, '✅ ใช้ยอดในสลิป $1 แล้ว'); }
+}
+/* v6.80: ตอนกดบันทึก — แถวไหนยอด/วันที่ไม่ตรงกับที่อ่านจากสลิป → ถามคนแนบก่อน + แนบหมายเหตุไปในข้อความไลน์ที่แจ้งบัญชี */
+function slipOcrMismatches(){
+  const out = [];
+  const d2 = s => s ? s.split('-').reverse().slice(0, 2).join('/') : '-';
+  Object.values(payRowData).forEach((r, i) => {
+    const o = r.ocrRes;
+    if (!o || r.method !== 'โอน') return;
+    const bits = [];
+    if (!o.miss && o.n && Math.abs(o.sum - (r.amount || 0)) >= 0.01) bits.push(`กรอก ${fmtBaht(r.amount || 0)} แต่สลิป ${fmtBaht(o.sum)}`);
+    if (o.date && r.payDate && r.payDate !== o.date) bits.push(`วันที่กรอก ${d2(r.payDate)} แต่สลิป ${d2(o.date)}`);
+    if (bits.length) out.push((Object.keys(payRowData).length > 1 ? `แถว ${i + 1}: ` : '') + bits.join(', '));
+  });
+  return out;
 }
 
 async function onPayImgChange(id, input){
@@ -5930,6 +5946,8 @@ async function fileToBase64(file){
 }
 
 async function submitPayment(){
+  const slipMm = slipOcrMismatches();   // v6.80
+  if (slipMm.length && !confirm(`⚠️ ข้อมูลไม่ตรงกับสลิป\n\n${slipMm.join('\n')}\n\nตรวจแล้วยืนยันจะบันทึกตามที่กรอกไหม?\n(ระบบจะแจ้งฝ่ายบัญชีในไลน์ว่าไม่ตรงสลิป)`)) return;
   const btn = $('btnPaidConfirm');
   btn.disabled = true; btn.textContent = '⏳ กำลังบันทึก...';
   if (!(await colgatePayReady())){   // v6.38
@@ -5974,7 +5992,7 @@ async function submitPayment(){
       docNos:      selectedDocNos,
       amount:      netAmount,
       paidAmount:  parseFloat(totalEntered.toFixed(2)),
-      paymentRows: rowsSummary,   // e.g. "โอน:5000.00, เงินสด:3000.00"
+      paymentRows: rowsSummary + (slipMm.length ? `\n⚠️ ไม่ตรงสลิป — ${slipMm.join(' · ')}` : ''),   // v6.80: หมายเหตุนี้ไปโผล่ในข้อความไลน์แจ้งบัญชี (ชีทใช้วิธีชำระรายรูป ไม่โดน)
       user:        currentUser ? (currentUser.name || currentUser.email || '') : '',
       dateTh,
       timeTh,
