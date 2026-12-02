@@ -13,6 +13,7 @@
      ► ตัวเลขลงเวลาทั้งหมดอ่านจากแท็บ สรุปวัน / ลงเวลาAuto / การลาApp (สูตรที่ HR ใช้คิดเงินเดือน) — ไม่คำนวณซ้ำ
      ► เฉพาะ HR — ฝั่งเซิร์ฟเวอร์ตรวจสิทธิ์ทุกคำขออีกชั้น (hraDenied_) หน้านี้แค่ซ่อน/บอก
      ► ไม่มีความลับในไฟล์นี้ (URL/ID ชีทชุดเดียวกับที่อยู่ในแอปมือถืออยู่แล้ว)
+     ► v2.06 · 02/12/2026 — จัดการลางาน: ค้นหาตอนเอกสารเกิน 600 ใบ (ติ๊กทั้งปี) = ถามเซิร์ฟเวอร์ค้นจากทุกใบ (เดิมค้นแค่ 600 ใบล่าสุด → ใบเก่าไม่ขึ้น เช่น กชกร เดือน 10) — Apps Script 9.270 getLeaveDocs q — surat 02/12
      ► v2.05 · 01/12/2026 — HR Report Center มีเมนูย่อย: ไฟล์รวมทุกศูนย์ · สรุป Auto HQ–W4 (รอบที่ลงแล้ว/เวลาตัด/ยอดตามสถานะ/ดึงซ้ำ/ดึงรอบอื่นเลือกเวลาตัดเอง · ระบบดึงเองวันที่ 1/16 10:10) — Apps Script 9.268 hrRaStatus/hrRaPull — surat 01/12
      ► v2.04 · 01/12/2026 — รูปพนักงาน = รูปที่ส่ง (Drive) จาก LINE_USERS ช่อง N (Apps Script 9.259 hrLinePic) — ลิงก์รูปโปรไฟล์ LINE ในชีทหมดอายุ (404) รูปจึงไม่ขึ้น — surat 01/12
      ► v2.03 · 01/12/2026 — หน้าพนักงาน: รูป LINE ขึ้นก่อนรูปที่ตั้งในแอป (พนักงานยังเปลี่ยนรูปในแอปเองได้ตามเดิม) — surat 01/12
@@ -437,7 +438,7 @@ const CFG = {
   api: 'https://script.google.com/macros/s/AKfycbzyZsYY9R3WAhy7LUiaIF_xPTK50vVgggrv6Ua5WYCdKOUHGNd_PjDcSojI39OSiRU/exec',
   usersSheetId: '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ', usersTab: 'Sheet1',
   attendanceSheetId: '1aywVdJ5-zw70__3BHjE3itjZotiubaRUAMjWOzgCAts',
-  ver: '2.05',
+  ver: '2.06',
 };
 const S = { token: '', exp: 0, u: null, users: [], ptt: [], byId: {}, period: null, hr: null, settings: null, holidays: null, locations: null,
             faces: null, docs: null, docsRange: '', view: 'dashboard', sub: '', emp: null, empTab: 'time', empDays: {}, shifts: {}, audit: {}, quotaAll: null, busy: {} };
@@ -700,7 +701,8 @@ async function loadDocs(fromIso, toIso, force) {
   const key = fromIso + '|' + toIso;
   if (S.docs && S.docsRange === key && !force) return S.docs;
   const r = await api('getLeaveDocs', { from: fromIso, to: toIso });
-  S.docs = r.items || []; S.docsRange = key; S.docsTotal = r.total || S.docs.length; S.docsTeamOnly = !!r.teamOnly;   // v1.10
+  S.docs = r.items || []; S.docsRange = key; S.dqRes = null;   // v2.06
+  S.docsTotal = r.total || S.docs.length; S.docsTeamOnly = !!r.teamOnly;   // v1.10
   return S.docs;
 }
 /* v1.23 รูปโปรไฟล์ที่พนักงานตั้งเองในแอป (9.91 getProfilePhotos) — เซิร์ฟเวอร์เก่า = ว่าง */
@@ -3245,15 +3247,29 @@ function renderDocs(m) {
   m.innerHTML = `<div class="card">${docTabs_()}<div id="docsBody">${loadingCard('กำลังโหลดเอกสาร…')}</div></div>`;
   loadDocs(f, t).then(() => paintDocs()).catch(e => { $('#docsBody').innerHTML = `<div class="alert bad">${h(e.message)}</div>`; });
 }
+/* v2.06 เอกสารเกิน 600 ใบ (เซิร์ฟเวอร์ตัด) + พิมพ์ค้นหา → ขอผลค้นจากทุกใบ (หน่วง 0.45 วิ) */
+let _dqT = 0;
+function dqServer_() {
+  clearTimeout(_dqT);
+  const q = (S.dq || '').trim();
+  if (!q || !(S.docsTotal > (S.docs || []).length)) return;
+  if (S.dqRes && S.dqRes.q === q && S.dqRes.range === S.docsRange) return;
+  _dqT = setTimeout(async () => {
+    const [f, t] = docsRange(), range = S.docsRange;
+    try { const r = await api('getLeaveDocs', { from: f, to: t, q: q }); if ((S.dq || '').trim() !== q || S.docsRange !== range) return; S.dqRes = { q: q, range: range, items: r.items || [], total: r.total || 0 }; if (S.view === 'docs') paintDocs(); } catch (e) {}
+  }, 450);
+}
 function paintDocs() {
   const el = $('#docsBody'); if (!el) return;
-  const all = S.docs || []; const cnt = {}; all.forEach(d => { cnt[d.status] = (cnt[d.status] || 0) + 1; });
+  dqServer_();
+  const srv = S.dqRes && S.dqRes.q === (S.dq || '').trim() && S.dqRes.range === S.docsRange ? S.dqRes.items : null;   // v2.06
+  const all = srv || S.docs || []; const cnt = {}; all.forEach(d => { cnt[d.status] = (cnt[d.status] || 0) + 1; });
   const types = [...new Set(all.map(d => d.type).filter(Boolean))].sort();
   const q = (S.dq || '').toLowerCase(), st = S.dst || 'all';
   const rows = all.filter(d => (st === 'all' || d.status === st) && (!S.dtype || d.type === S.dtype) && (!q || [d.name, d.nick, d.empId, d.type, d.info].some(v => String(v || '').toLowerCase().indexOf(q) >= 0)));
   const chip = (k, l) => `<button class="btn sm${st === k ? ' p' : ''}" onclick="S.dst='${k}';paintDocs()">${l}${k === 'all' ? ' ' + all.length : cnt[k] ? ' ' + cnt[k] : ''}</button>`;
   el.innerHTML = (S.docsTeamOnly ? `<div class="sm muted" style="margin-bottom:8px">👥 แสดงเฉพาะใบของลูกทีมคุณ — หัวหน้าทุกระดับเห็นเฉพาะลูกทีม · ฝ่าย HR ระดับปฏิบัติการเห็นทุกใบ</div>` : '') + `<div class="fl"><input type="text" placeholder="ค้นชื่อ / รหัส / รายละเอียด" value="${h(S.dq || '')}" oninput="S.dq=this.value;paintDocs()"><select onchange="S.dtype=this.value;paintDocs()"><option value="">ทุกประเภท</option>${types.map(t => `<option value="${h(t)}"${t === S.dtype ? ' selected' : ''}>${h(t)}</option>`).join('')}</select><label class="ck"><input type="checkbox" ${S.dAll ? 'checked' : ''} onchange="S.dAll=this.checked;renderDocs($('#main'))"> ทั้งปี (ไม่ใช่แค่ในงวด)</label><span style="flex:1"></span><button class="btn sm p" onclick="lvPick_()">＋ ยื่นใบลาแทน</button><button class="btn sm p" onclick="lvPick_('change_offday')">🔄 เปลี่ยนวันหยุดแทน</button><button class="btn sm" onclick="S.docs=null;renderDocs($('#main'))">⟳</button><button class="btn sm xls" onclick="xlsDocs()">EXCEL</button></div>
-    <div class="fl">${chip('all', 'ทั้งหมด')}${chip('pending', 'รออนุมัติ')}${chip('approved', 'อนุมัติ')}${chip('rejected', 'ไม่อนุมัติ')}${chip('cancelled', 'ยกเลิก')}<span class="sm muted">${S.dAll ? 'ตั้งแต่ 1 ม.ค.' : 'ในงวด ' + h(S.period.from) + ' – ' + h(S.period.to)}${S.docsTotal > all.length ? ` · แสดง ${all.length} จาก ${S.docsTotal}` : ''}</span></div>` + docsTable(rows, all);
+    <div class="fl">${chip('all', 'ทั้งหมด')}${chip('pending', 'รออนุมัติ')}${chip('approved', 'อนุมัติ')}${chip('rejected', 'ไม่อนุมัติ')}${chip('cancelled', 'ยกเลิก')}<span class="sm muted">${S.dAll ? 'ตั้งแต่ 1 ม.ค.' : 'ในงวด ' + h(S.period.from) + ' – ' + h(S.period.to)}${srv ? ' · ค้นจากเอกสารทั้งหมด' : (S.docsTotal > all.length ? ` · แสดง ${all.length} จาก ${S.docsTotal}${(S.dq || '').trim() ? ' · กำลังค้นจากทั้งหมด…' : ''}` : '')}</span></div>` + docsTable(rows, all);
 }
 /* v1.93 ลิงก์รูปแนบ (Supabase) หมดอายุใน 1 ชม. — หน้านี้เปิดค้าง/แคชไว้นานกว่า → กดแล้วขึ้น InvalidJWT exp · กด 📎 = ขอลิงก์ใหม่ทุกครั้ง (Apps Script hrPhotoUrl) */
 /* v1.95 รูปแนบเร็วขึ้น (surat 27/11): ลิงก์ยังไม่หมดอายุ = เปิดทันทีไม่ถามเซิร์ฟเวอร์ · ตารางขึ้นแล้วต่ออายุลิงก์ที่ใกล้หมด/หมดแล้วทั้งหน้าทีเดียวเบื้องหลัง
