@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v6.77</title>
+<title>Rattana ยอดหนี้คงค้าง v6.78</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -609,6 +609,13 @@ body.dark .badge-w3{background:#3a1a17;color:#ff8a7e}
 .pay-date-input:focus{outline:none;border-color:var(--success)}
 .pay-img-thumbs{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
 .pay-img-thumb{width:52px;height:52px;border-radius:5px;object-fit:cover;border:1.5px solid var(--border)}
+/* v6.78: อ่านยอด/วันที่จากรูปสลิปในเครื่อง */
+.pay-ocr{font-size:11.5px;line-height:1.5;margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--off-white);color:var(--text)}
+.pay-ocr:empty{display:none}
+.pay-ocr.ok{background:rgba(22,163,74,.1)}
+.pay-ocr.warn{background:rgba(234,138,0,.14)}
+body.dark .pay-ocr{background:rgba(255,255,255,.05)}
+.pay-ocr button{margin-left:6px;padding:2px 8px;border-radius:5px;border:1px solid var(--border);background:var(--card-bg);color:var(--text);font-size:11px;font-weight:700;cursor:pointer;font-family:inherit}
 .pay-img-file{width:100%;font-size:12px;padding:5px 8px;border-radius:6px;border:1.5px dashed var(--border);background:var(--bg);cursor:pointer;font-family:inherit;color:var(--text)}
 .pay-add-btn{width:100%;padding:8px;border-radius:7px;background:transparent;border:1.5px dashed var(--border);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s;margin-bottom:8px}
 .pay-add-btn:hover{border-color:var(--success);color:var(--success)}
@@ -940,7 +947,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v6.77</span>
+      <span class="app-ver">v6.78</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -5554,6 +5561,7 @@ function addPayRow(defaultAmt){
       <input type="file" class="pay-img-file" accept="image/*" multiple
         onchange="onPayImgChange(${id},this)">
       <div class="pay-img-thumbs" id="payThumbs_${id}"></div>
+      <div class="pay-ocr" id="payOcr_${id}"></div>
     </div>
     <div class="pay-date-zone" id="payDateZone_${id}">
       <span class="pay-date-label" id="payDateLabel_${id}">📅 วันที่เงินเข้า <span style="color:var(--danger)">*</span></span>
@@ -5602,18 +5610,159 @@ function onPayMethodChange(id, method){
     if (dateInput) dateInput.value = '';
   }
   updatePayTotals();
+  if (method === 'โอน') slipOcrRun(id); else { const o = $('payOcr_' + id); if (o){ o.innerHTML = ''; o.className = 'pay-ocr'; } }
 }
 
 function onPayDateChange(id, val){
   if (!payRowData[id]) return;
   payRowData[id].payDate = val || '';
+  payRowData[id].dateTouched = true;
   updatePayTotals();
 }
 
 function onPayAmtChange(id, val){
   if (!payRowData[id]) return;
   payRowData[id].amount = parseFloat(val) || 0;
+  payRowData[id].amtTouched = true;
   updatePayTotals();
+}
+
+/* ── v6.78: อ่านสลิปในเครื่อง (ไม่ส่งให้ AI) ─────────────────────────
+   แนบรูปสลิปในแถว "โอน" → อ่านตัวหนังสือในรูปด้วยตัวอ่าน OCR ในเบราว์เซอร์ → หา ยอดเงิน + วันที่
+   - ยอด: ถ้าคนยังไม่ได้พิมพ์ยอดเอง → กรอกให้เลย / ถ้าพิมพ์แล้วและไม่ตรง → ขึ้นเตือน + ปุ่ม "ใช้ยอดในสลิป"
+   - วันที่: ถ้าคนยังไม่ได้เลือกวันที่เอง → ใส่วันที่ในสลิปแทนค่าเริ่มต้น (วันนี้)
+   หลายรูปในแถวเดียว = รวมยอดทุกใบ · อ่านไม่ออก → บอกให้กรอกเอง (ไม่บล็อกการบันทึก) */
+let slipOcrWorkerP = null;
+function slipOcrLoadScript(src){
+  return new Promise((ok, bad) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => bad(new Error('load ' + src)); document.head.appendChild(s); });
+}
+function slipOcrWorker(){
+  if (!slipOcrWorkerP){
+    slipOcrWorkerP = (async () => {
+      if (!window.Tesseract) await slipOcrLoadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+      return await Tesseract.createWorker('tha+eng');
+    })();
+    slipOcrWorkerP.catch(() => { slipOcrWorkerP = null; });   // โหลดพลาด → รอบหน้าลองใหม่
+  }
+  return slipOcrWorkerP;
+}
+async function slipOcrPrep(file){
+  const bmp = await createImageBitmap(file);
+  const W = bmp.width, H = bmp.height;
+  const sc = W > 1400 ? 1400 / W : (W < 700 ? 700 / W : 1);
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * sc); c.height = Math.round(H * sc);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  if (bmp.close) bmp.close();
+  return c;
+}
+function slipOcrAmount(text){
+  text = text.replace(/ํา/g, 'ำ');   // ตัวอ่านแยกสระอำเป็น ํ+า
+  const KEY = /จำนวน|ยอดเงิน|ยอดโอน|amount|บาท|thb|฿/i;
+  const BAD = /ค่าธรรมเนียม|fee|คงเหลือ|balance|ยอดเงินในบัญชี/i;
+  const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
+  let best = null;
+  lines.forEach((ln, i) => {
+    const prev = lines[i - 1] || '';
+    if (BAD.test(ln) || (BAD.test(prev) && !KEY.test(ln.replace(/บาท|thb|฿/ig, '')))) return;
+    const re = /(\d{1,3}(?:[,\s]\d{3})+|\d+)\.(\d{2})(?!\d)/g;
+    let m;
+    while ((m = re.exec(ln))){
+      const v = parseFloat(m[1].replace(/[,\s]/g, '') + '.' + m[2]);
+      if (!(v > 0) || v > 50000000) continue;
+      const score = (KEY.test(ln) ? 2 : 0) + (KEY.test(prev) ? 1 : 0);
+      if (!best || score > best.score || (score === best.score && v > best.v)) best = { v, score };
+    }
+  });
+  return best ? best.v : null;
+}
+function slipOcrDate(text){
+  const t = text.replace(/\./g, '').replace(/[ \t]+/g, ' ');
+  const TH = ['มค','กพ','มีค','เมย','พค','มิย','กค','สค','กย','ตค','พย','ธค'];
+  const EN = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const now = new Date(); now.setHours(0,0,0,0);
+  const toYear = y => { y = +y; if (y < 100) y = y >= 50 ? 2500 + y : 2000 + y; return y > 2400 ? y - 543 : y; };
+  const valid = (d, mo, y) => {
+    const dt = new Date(y, mo, d);
+    if (dt.getMonth() !== mo || dt.getDate() !== d) return null;
+    const diff = (dt - now) / 86400000;
+    return (diff <= 1 && diff >= -120) ? dt : null;
+  };
+  const iso = dt => dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
+  let m, re;
+  re = new RegExp('(\\d{1,2}) ?(' + TH.join('|') + ') ?(\\d{2,4})', 'g');
+  while ((m = re.exec(t))){ const dt = valid(+m[1], TH.indexOf(m[2]), toYear(m[3])); if (dt) return iso(dt); }
+  re = /(\d{1,2}) ?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* ?,? ?(\d{2,4})/ig;
+  while ((m = re.exec(t))){ const dt = valid(+m[1], EN.indexOf(m[2].toLowerCase()), toYear(m[3])); if (dt) return iso(dt); }
+  re = /(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/g;
+  while ((m = re.exec(t))){ const dt = valid(+m[1], +m[2] - 1, toYear(m[3])); if (dt) return iso(dt); }
+  return null;
+}
+async function slipOcrRun(id){
+  const r = payRowData[id], box = $('payOcr_' + id);
+  if (!r || !box) return;
+  const files = r.files || [];
+  if (r.method !== 'โอน' || !files.length){ box.innerHTML = ''; box.className = 'pay-ocr'; return; }
+  const tok = r.ocrTok = (r.ocrTok || 0) + 1;
+  const stale = () => !payRowData[id] || payRowData[id].ocrTok !== tok;
+  box.className = 'pay-ocr';
+  box.textContent = '🔎 กำลังอ่านสลิป' + (files.length > 1 ? ` ${files.length} ใบ` : '') + '… (ครั้งแรกอาจช้าหน่อย)';
+  let sum = 0, miss = 0, date = null;
+  try {
+    const w = await slipOcrWorker();
+    for (const f of files){
+      if (stale()) return;
+      const { data } = await w.recognize(await slipOcrPrep(f));
+      const a = slipOcrAmount(data.text || '');
+      if (a == null) miss++; else sum += a;
+      if (!date) date = slipOcrDate(data.text || '');
+    }
+  } catch (err) {
+    if (stale()) return;
+    box.className = 'pay-ocr warn';
+    box.textContent = '⚠️ อ่านสลิปไม่ได้ (เน็ตหรือรูปมีปัญหา) — กรอกยอดและวันที่เอง';
+    return;
+  }
+  if (stale()) return;
+  sum = Math.round(sum * 100) / 100;
+  const parts = [];
+  if (date && !r.dateTouched){
+    const di = $('payDate_' + id);
+    if (di){ di.value = date; r.payDate = date; }
+  }
+  const dateTxt = date ? date.split('-').reverse().join('/') : null;
+  const cur = Math.round((r.amount || 0) * 100) / 100;
+  let cls = 'ok';
+  if (miss === files.length){
+    cls = 'warn'; parts.push('⚠️ อ่านยอดในสลิปไม่ออก — ตรวจยอดเอง');
+  } else {
+    const missTxt = miss ? ` <b>(อ่านไม่ออก ${miss} ใบ — ยอดนี้ยังไม่รวม)</b>` : '';
+    if (Math.abs(sum - cur) < 0.01){
+      parts.push(`✅ ยอดในสลิป ฿${fmtBaht(sum)} ตรงกับที่กรอก${missTxt}`);
+    } else if (!r.amtTouched && !miss){
+      const ai = $('payAmt_' + id);
+      if (ai){ ai.value = sum.toFixed(2); r.amount = sum; }
+      parts.push(`🔎 กรอกยอดจากสลิปให้แล้ว ฿${fmtBaht(sum)}` + (cur ? ` (ยอดบิล ฿${fmtBaht(cur)})` : ''));
+      cls = Math.abs(sum - getCheckedNetAmount()) < 0.01 ? 'ok' : 'warn';
+    } else {
+      cls = 'warn';
+      parts.push(`⚠️ ยอดในสลิป ฿${fmtBaht(sum)} ไม่ตรงกับที่กรอก ฿${fmtBaht(cur)}${missTxt}<button onclick="slipOcrUseAmt(${id},${sum})">ใช้ยอดในสลิป</button>`);
+    }
+  }
+  if (dateTxt) parts.push(`📅 วันที่ในสลิป ${dateTxt}` + (r.dateTouched && r.payDate !== date ? ' <b>(ไม่ตรงกับวันที่ที่เลือก)</b>' : ''));
+  else parts.push('📅 อ่านวันที่ไม่ออก — ตรวจวันที่เอง');
+  parts.push('<span style="color:var(--muted)">แอปอ่านให้อัตโนมัติ — ตรวจอีกทีก่อนกดบันทึก</span>');
+  box.className = 'pay-ocr ' + cls;
+  box.innerHTML = parts.join('<br>');
+  updatePayTotals();
+}
+function slipOcrUseAmt(id, v){
+  const r = payRowData[id], ai = $('payAmt_' + id);
+  if (!r || !ai) return;
+  ai.value = Number(v).toFixed(2); r.amount = Number(v);
+  updatePayTotals();
+  const box = $('payOcr_' + id), btn = box && box.querySelector('button');
+  if (btn){ btn.remove(); box.className = 'pay-ocr ok'; box.innerHTML = box.innerHTML.replace(/^⚠️ ยอดในสลิป ([^ ]+) ไม่ตรงกับที่กรอก [^<]*/, '✅ ใช้ยอดในสลิป $1 แล้ว'); }
 }
 
 async function onPayImgChange(id, input){
@@ -5635,6 +5784,7 @@ async function onPayImgChange(id, input){
     thumbs.appendChild(img);
   }
   updatePayTotals();
+  slipOcrRun(id);   // v6.78
 }
 
 function updatePayTotals(){
