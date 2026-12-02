@@ -1,4 +1,4 @@
-// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.5
+// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.6
 // หน้าเว็บ: https://rattanaphaiboon.github.io/app/rattana-shirt-survey.html
 //
 // ══════════════ วิธีติดตั้ง (ทำครั้งเดียว) ══════════════
@@ -16,7 +16,7 @@
 //    ③ แท็บ LINE_USERS — คนที่ลงทะเบียน LINE OA แล้ว: รูปโปรไฟล์ + ใช้แทนเมื่อไม่พบใน ①②
 //    ④ แท็บ ข้อมูลพนักงาน ในชีตนี้ — สำรองสุดท้าย
 
-var VERSION = '1.5';
+var VERSION = '1.6';
 var SHEET_ID = '1h13PV02z4r-r1uUtZ9DQCxnMIMkBPJwQpytY1Pm-oqY';
 var TAB = 'APP สำรวจพนักงาน 2027';
 var LOCAL_EMP_TAB = 'ข้อมูลพนักงาน';
@@ -146,6 +146,7 @@ function findEmp_(id) {
   emp.tenure = tenure_(emp.start);
   emp.line = line ? (line.status || 'ลงทะเบียนแล้ว') : '';
   emp.pic = line && /^https?:/.test(line.pic) ? line.pic : '';
+  emp.lineOk = !!line && (!line.status || /ลงทะเบียนแล้ว/.test(line.status));   // คนไทยต้องลงทะเบียน LINE พนักงานก่อนสำรวจ
   delete emp.start;
   return emp;
 }
@@ -185,6 +186,7 @@ function doPost(e) {
     if (other && !(chest >= 20 && chest <= 120)) return out_({ ok: false, error: 'เลือก อื่นๆ ต้องใส่รอบอกจริง (นิ้ว)' });
     var emp = findEmp_(id), m = d.manual || {};
     if (!emp && !clean_(m.name)) return out_({ ok: false, error: 'กรุณากรอกชื่อ-นามสกุล' });
+    if (emp && !emp.lineOk && d.lang !== 'พม่า') return out_({ ok: false, error: 'ยังไม่ได้ลงทะเบียน LINE พนักงาน — กรุณาลงทะเบียนก่อน แล้วค่อยกลับมาสำรวจเสื้อ' });
     var row = emp
       ? [now_(), id, emp.name, emp.nick, emp.wh, emp.company, emp.dept, emp.pos, emp.startTxt, emp.tenure]
       : [now_(), id, clean_(m.name), clean_(m.nick), clean_(m.wh), '', '', '', '', ''];
