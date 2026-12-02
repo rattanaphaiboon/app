@@ -869,6 +869,21 @@
   $('#histBranch').addEventListener('change', loaders.history);
 
   // ───────── boot ─────────
+  // Any unexpected error before a page is shown is printed on screen (never a blank page),
+  // so staff can send a photo of it.
+  function showStartupError(err) {
+    if ($$('[data-page]').some((s) => !s.hidden)) return;
+    const main = $('.rv-main');
+    if (!main || $('#bootErr')) return;
+    main.insertAdjacentHTML('beforeend', '<div id="bootErr"></div>');
+    UI.state($('#bootErr'), 'error', {
+      title: 'เปิดแอปไม่สำเร็จ', message: 'กรุณาถ่ายรูปหน้านี้ส่งผู้ดูแลระบบ แล้วกดลองใหม่',
+      detail: String(err?.stack || err?.message || err).slice(0, 240), retry: () => location.reload(),
+    });
+  }
+  window.addEventListener('error', (e) => showStartupError(e.error || e.message));
+  window.addEventListener('unhandledrejection', (e) => showStartupError(e.reason));
+
   async function boot() {
     renderNav();
     try {
