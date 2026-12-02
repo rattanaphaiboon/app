@@ -507,7 +507,7 @@
       });
       S.lastGen = r.generation;
       localStorage.setItem(LS.voice, voice.id);
-      renderResult(r.generation, r.warning);
+      renderResult(r.generation, r.warning, r.check);
       if (r.quota) refreshQuota(r.quota);
       UI.toast('สร้างเสียงสำเร็จ กดเล่นเพื่อฟังตัวอย่าง', { type: 'success' });
       UI.haptic?.('success');
@@ -522,10 +522,15 @@
     }
   }
 
-  function renderResult(g, warning) {
+  function renderResult(g, warning, check) {
+    const checkHtml = !check ? ''
+      : check.ok
+        ? `<p class="rv-quota"><span class="rt-badge rt-badge-success">${ico('check', 13)}ตรวจเสียงอัตโนมัติแล้ว: พูดตรงตามสคริปต์</span></p>`
+        : `<p class="rv-heard-row"><button type="button" class="rt-btn rt-btn-glass rt-btn-sm" id="rvHeard">ดูว่าเสียงพูดอะไรจริง</button></p>`;
     listPlayer.pause();
     $('#resultBox').innerHTML = `
       ${warning ? `<div class="rt-card rt-pad-sm rv-notice rv-notice-warn">${ico('alert', 18)}<span>${esc(warning)}</span></div>` : ''}
+      ${checkHtml}
       <div class="rv-player rt-glass">
         <button class="rt-btn rt-btn-gold rv-play" id="rvPlay" aria-label="เล่น">${ico('play', 26)}</button>
         <div class="rv-grow">
@@ -570,6 +575,14 @@
         UI.toast('บันทึกเข้าคลังเสียงแล้ว', { action: { label: 'เปิดคลังเสียง', onClick: () => (location.hash = '#library') } });
       } catch (err) { UI.setLoading(btn, false); showError(err, 'บันทึกไม่สำเร็จ'); }
     };
+    const heardBtn = $('#rvHeard');
+    if (heardBtn) heardBtn.onclick = () => UI.popup({
+      title: 'เสียงพูดอะไรจริง (ถอดเสียงอัตโนมัติ)', size: 'lg',
+      content: `<p class="rt-help">ตัวถอดเสียงอาจสะกดบางคำต่างไปเล็กน้อย (เช่น รัตนมาร์ท/รัตนมาศ) ให้ดูช่วงที่เพิ่มหรือหายไป</p>
+        <p class="rt-field-label">สิ่งที่เสียงพูด</p><p class="rv-script-view">${esc(check.heard)}</p>
+        <p class="rt-field-label">สคริปต์</p><p class="rv-script-view">${esc(g.script_text)}</p>`,
+      actions: [{ label: 'ปิด', variant: 'glass' }],
+    });
     $('#rvRegen').onclick = () => { a.pause(); $('#step3').scrollIntoView({ behavior: 'smooth', block: 'start' }); UI.toast('ปรับเสียงหรือค่าต่าง ๆ แล้วกด “สร้างเสียง” อีกครั้ง', { type: 'info' }); };
     $('#rvEdit').onclick = () => { a.pause(); $('#step2').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('#scriptText').focus(), 400); };
   }
