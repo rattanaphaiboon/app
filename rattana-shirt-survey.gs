@@ -1,4 +1,4 @@
-// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.6
+// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.7
 // หน้าเว็บ: https://rattanaphaiboon.github.io/app/rattana-shirt-survey.html
 //
 // ══════════════ วิธีติดตั้ง (ทำครั้งเดียว) ══════════════
@@ -16,7 +16,7 @@
 //    ③ แท็บ LINE_USERS — คนที่ลงทะเบียน LINE OA แล้ว: รูปโปรไฟล์ + ใช้แทนเมื่อไม่พบใน ①②
 //    ④ แท็บ ข้อมูลพนักงาน ในชีตนี้ — สำรองสุดท้าย
 
-var VERSION = '1.6';
+var VERSION = '1.7';
 var SHEET_ID = '1h13PV02z4r-r1uUtZ9DQCxnMIMkBPJwQpytY1Pm-oqY';
 var TAB = 'APP สำรวจพนักงาน 2027';
 var LOCAL_EMP_TAB = 'ข้อมูลพนักงาน';
@@ -27,7 +27,7 @@ var DEADLINE = new Date('2026-12-05T15:30:00+07:00');   // เสาร์ 5/12/
 var SIZES = { 'S': 36, 'M': 38, 'L': 40, 'XL': 42, '2XL': 44, '3XL': 46, '4XL': 48, '5XL': 52,
   '6XL': 54, '7XL': 56, '8XL': 58, '9XL': 60, '10XL': 62 };
 var HEADERS = ['เวลาส่ง', 'รหัสพนักงาน', 'ชื่อ-สกุล', 'ชื่อเล่น', 'ศูนย์ (W)', 'บริษัท', 'แผนก', 'ตำแหน่ง',
-  'เริ่มงาน', 'อายุงาน', 'Size', 'รอบอกเสื้อ (นิ้ว)', 'รอบอกตัวจริง (นิ้ว)', 'หมายเหตุ', 'พบในทะเบียน',
+  'เริ่มงาน', 'อายุงาน', 'Size', 'รอบอกเสื้อ (ซม.)', 'รอบอกตัวจริง (ซม.)', 'หมายเหตุ', 'พบในทะเบียน',
   'LINE OA', 'ส่งครั้งที่', 'ภาษา'];
 var I_SIZE = 10, I_COUNT = 16;   // 0-based
 
@@ -183,7 +183,7 @@ function doPost(e) {
     if (!id) return out_({ ok: false, error: 'กรุณากรอกรหัสพนักงาน' });
     var chest = parseFloat(d.chest), other = size === 'อื่นๆ';   // อื่นๆ = อกใหญ่กว่าตาราง ต้องมีรอบอกจริง
     if (!SIZES[size] && !other) return out_({ ok: false, error: 'ไซซ์ไม่ถูกต้อง' });
-    if (other && !(chest >= 20 && chest <= 120)) return out_({ ok: false, error: 'เลือก อื่นๆ ต้องใส่รอบอกจริง (นิ้ว)' });
+    if (other && !(chest >= 20 && chest <= 250)) return out_({ ok: false, error: 'เลือก อื่นๆ ต้องใส่รอบอกจริง (ซม.)' });
     var emp = findEmp_(id), m = d.manual || {};
     if (!emp && !clean_(m.name)) return out_({ ok: false, error: 'กรุณากรอกชื่อ-นามสกุล' });
     if (emp && !emp.lineOk && d.lang !== 'พม่า') return out_({ ok: false, error: 'ยังไม่ได้ลงทะเบียน LINE พนักงาน — กรุณาลงทะเบียนก่อน แล้วค่อยกลับมาสำรวจเสื้อ' });
