@@ -6,16 +6,18 @@
       แล้วแคชทับกันด้วยคีย์เดียว = กดแอปหนึ่งแล้วโผล่อีกแอป → v3.351 ดักเฉพาะหน้า D-MAN เท่านั้น
    ★★ เป็น network-first เสมอ ห้ามเปลี่ยนเป็น cache-first
       ไม่งั้นคนขับจะค้างอยู่แอปเวอร์ชันเก่าโดยไม่รู้ตัว (แอปนี้อัปเดตแทบทุกวัน) */
-const CACHE = 'dman-shell-v2';
+const CACHE = 'dman-shell-v3';   // ★ สลับไฟล์: หน้าใหม่ + เครื่องยนต์ + ไฟล์ CI
 const PAGE  = 'rattana-deli-man-app.html';           // คีย์แคช = หน้านี้หน้าเดียว
 
+const KEEP  = [PAGE, 'rattana-deli-man-app-engine.html', 'rattana-dman-ci.css', 'rattana-dman-ci.js', 'd-man-icon.png'];   // ★ สลับไฟล์: จำไว้เปิดตอนเน็ตหลุด
+function keyOf(url){ if(url.origin !== self.location.origin) return ''; const f=url.pathname.split('/').pop(); return KEEP.indexOf(f)>=0?f:''; }
 function isMyPage(url){
   return url.origin === self.location.origin && url.pathname.endsWith('/' + PAGE);
 }
 
 self.addEventListener('install', function(e){
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(function(c){ return c.add(PAGE); }).catch(function(){}));
+  e.waitUntil(caches.open(CACHE).then(function(c){ return Promise.all(KEEP.map(function(k){ return c.add(k).catch(function(){}); })); }).catch(function(){}));
 });
 
 self.addEventListener('activate', function(e){
@@ -31,15 +33,15 @@ self.addEventListener('fetch', function(e){
   if (req.method !== 'GET') return;
   let url;
   try { url = new URL(req.url); } catch(err){ return; }
-  if (!isMyPage(url)) return;                        // ไฟล์อื่น/แอปอื่น/ชีท ปล่อยผ่านทั้งหมด
+  const key = keyOf(url); if (!key) return;          // ★ สลับไฟล์: เฉพาะไฟล์ใน KEEP · ไฟล์อื่น/แอปอื่น/ชีท ปล่อยผ่านทั้งหมด
 
   e.respondWith((async function(){
     try {
       const net = await fetch(req);                  // เอาของใหม่เสมอเมื่อเน็ตใช้ได้
-      try { const c = await caches.open(CACHE); await c.put(PAGE, net.clone()); } catch(err){}
+      if (net && net.ok && net.status === 200) { try { const c = await caches.open(CACHE); await c.put(key, net.clone()); } catch(err){} }
       return net;
     } catch(err) {
-      const hit = await caches.match(PAGE);          // เน็ตหลุด = เปิดของที่เก็บไว้
+      const hit = await caches.match(key);           // เน็ตหลุด = เปิดของที่เก็บไว้
       return hit || Response.error();
     }
   })());
