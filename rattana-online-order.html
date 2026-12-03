@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Rattana Online Order v5.55</title>
+<title>Rattana Online Order v5.56</title>
 <link rel="icon" type="image/png" href="roo-logo-128.png">
 <link rel="apple-touch-icon" href="roo-logo.png">
 <meta name="apple-mobile-web-app-title" content="Rattana Order">
@@ -1581,7 +1581,7 @@ body.rt-app>.rt-toast-stack{z-index:1100}
 <header>
   <div class="brand">
     <div class="logo-box"><img class="logo-img" id="logoImg" alt=""><span class="logo-ring" id="logoRing"></span></div>
-    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v5.55</i></div>
+    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v5.56</i></div>
   </div>
   <div class="h-spacer"></div>
   <button class="icon-btn" id="btnRefresh" title="รีเฟรช" onclick="refreshData()">↻</button>
@@ -9384,7 +9384,82 @@ async function boot(){
   try{ await intLoadMem(); if(intOn()) renderProducts(); }catch(e){}   /* 💛 v4.56 */
   try{ setInterval(()=>{ try{ if(!document.hidden) pchgBoot().then(()=>renderProducts()); }catch(e){} }, 10*60*1000); }catch(e){}
 }
-boot();
+/* ═══ 💬 v5.56 (03/12) รับรายการที่สั่งจากแชท LINE OA (?add=บาร์โค้ด*จำนวน,...&m=เลขกันซ้ำ) · ไม่มี ?add = ไม่ทำอะไร ═══ */
+const CHATADD={ KEY:'rop_chat_done', MAX:100 };
+function chatAddRead(){
+  let p=new URLSearchParams(location.search);
+  if(!p.get('add') && p.get('liff.state')){ const q=p.get('liff.state'), i=q.indexOf('?'); if(i>=0) p=new URLSearchParams(q.slice(i+1)); }
+  const raw=p.get('add'); if(!raw) return null;
+  const m=clean(p.get('m')), sum=new Map();
+  raw.split(',').slice(0,CHATADD.MAX).forEach(t=>{ const a=/^(\d{4,20})\*(\d{1,4})$/.exec(t.trim()); if(!a||!+a[2]) return; sum.set(a[1],(sum.get(a[1])||0)+ +a[2]); });
+  return sum.size?{m,list:[...sum].map(([code,n])=>({code,n}))}:null;
+}
+/* ตรวจ 1 รายการ → {ok,p,u,name,key,n,why} */
+function chatAddCheck(it){
+  const e=findByScan(it.code); if(!e) return {ok:false,n:it.n,name:'บาร์โค้ด '+it.code,why:'ไม่เจอสินค้านี้ในระบบ'};
+  const p=e.p, name=clean(p['PRODUCT NAME']), img=imgUrl(p['SKU_USAGE']), r={ok:false,n:it.n,p,name,img};
+  const wh=displayWarehouse(currentCustomer);
+  if(blockedProduct(p,wh,currentCustomer)) return Object.assign(r,{why:'สินค้านี้ขายเฉพาะในเขตที่กำหนด'});
+  if(isPremiumOnly(p)) return Object.assign(r,{why:'เป็นของแถม ไม่มีจำหน่าย'});
+  if(skucBlocked(p)) return Object.assign(r,{why:'สินค้านี้ไม่มีจำหน่ายแล้ว'});
+  if(orderBlocked(p)) return Object.assign(r,{why:'สินค้าหมดชั่วคราว'});
+  if(!chatAddVisible(p)) return Object.assign(r,{why:'ร้านนี้ยังสั่งสินค้านี้ไม่ได้ (คลังที่ส่งไม่มีขาย)'});
+  const u=unitsFor(p).find(x=>x.type===e.type);
+  if(!u||!(u.price>0)) return Object.assign(r,{why:'ไม่ขายเป็นหน่วยนี้'});
+  Object.assign(r,{u,key:name+'__'+u.type,had:(cart[name+'__'+u.type]||{}).qty||0});
+  const g=quotaGate(p,u.type,it.n,'add');
+  if(g&&g.pending) return Object.assign(r,{why:QPEND_MSG});
+  if(g&&g.lock) return Object.assign(r,{why:quotaMsg(g)});
+  r.ok=true; return r;
+}
+function chatAddVisible(p){ const n=clean(p['PRODUCT NAME']); return visibleProducts().some(x=>clean(x['PRODUCT NAME'])===n); }
+function chatAddPut(r){
+  if(!quotaAllow(r.p,r.u.type,r.n,'add')) return false;   /* เช็คซ้ำทีละตัว: ของในโควต้าเดียวกันหลายรายการ */
+  if(removedItems[r.key]){ delete removedItems[r.key]; saveRemoved(); }
+  const u=r.u;
+  if(!cart[r.key]) cart[r.key]={key:r.key,name:r.name,type:u.type,unitName:u.name,unitDetail:u.detail,price:u.price,tiers:u.tiers||null,barcode:u.barcode,img:r.img,promo:promosFor(r.p),qty:0,src:'แชทไลน์'};
+  cart[r.key].qty+=r.n; return true;
+}
+/* ล้าง ?add ออกจาก URL หลัง LIFF ใช้ค่าเสร็จแล้วเท่านั้น (ล้างก่อน = LIFF ล็อกอินพัง) */
+function chatAddCleanUrl(){ try{ const u=new URL(location.href); ['add','m'].forEach(k=>u.searchParams.delete(k)); history.replaceState(null,'',u); }catch(e){} }
+async function chatAddRun(job){
+  if(!job) return;
+  try{ await qRace(Promise.resolve(window._liffP),15000,'เข้าระบบไลน์'); }catch(e){}
+  for(let i=0;i<30&&!currentCustomer&&window._lineUid!==undefined;i++) await new Promise(r=>setTimeout(r,200));
+  chatAddCleanUrl();
+  if(!currentCustomer){ requireLogin(); for(let i=0;i<600&&!currentCustomer;i++) await new Promise(r=>setTimeout(r,1000)); if(!currentCustomer) return; }
+  let done=[]; try{ done=(await idbGet(CHATADD.KEY))||[]; }catch(e){}
+  if(job.m && done.includes(job.m)){ showToast('รายการจากข้อความนี้ใส่ตะกร้าไปแล้ว','info'); goCart(); return; }
+  showSpinner('กำลังตรวจรายการจากแชท...');
+  /* รอภาพตะกร้าจากชีทรอบแรกก่อน ไม่งั้นรอบแรกทับของที่เพิ่งใส่ */
+  for(let i=0;i<80&&!_pulledOnce;i++) await new Promise(r=>setTimeout(r,250));
+  try{ await qRace(quotaBoot(true),QCFG.gateMs,'ตรวจโควต้า'); }catch(e){}
+  try{ await qRace(skucBoot(true),10000,'ตรวจสินค้าปิดขาย'); }catch(e){}
+  hideSpinner();
+  const rows=job.list.map(chatAddCheck), ok=rows.filter(r=>r.ok);
+  const price=r=>itemUnitPrice({key:r.key,name:r.name,type:r.u.type,price:r.u.price,tiers:r.u.tiers,qty:r.n+r.had});
+  const d=document.createElement('div');
+  d.innerHTML=rows.map(r=>'<div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid rgba(128,128,128,.18);text-align:left'+(r.ok?'':';opacity:.75')+'">'
+    +(r.img?'<img src="'+esc(r.img)+'" referrerpolicy="no-referrer" style="width:48px;height:48px;object-fit:contain;flex:none" onerror="this.style.visibility=\'hidden\'">':'<span style="width:48px;flex:none"></span>')
+    +'<div style="flex:1;min-width:0"><b>'+esc(r.name)+'</b><br><small>'+(r.ok?r.n+' '+esc(r.u.name)+' × '+baht(price(r))+(r.had?' · ในตะกร้ามีอยู่แล้ว '+r.had:''):'<span style="color:#DC2626">'+esc(r.why)+'</span>')+'</small></div>'
+    +(r.ok?'<b>'+baht(price(r)*r.n)+'</b>':'')+'</div>').join('')
+    +(ok.length?'<div style="display:flex;justify-content:space-between;padding-top:10px"><span>รวม '+ok.length+' รายการ</span><b>'+baht(ok.reduce((a,r)=>a+price(r)*r.n,0))+'</b></div>':'');
+  RattanaUI.popup({title:'รายการที่สั่งจากแชท · '+(clean(currentCustomer.shop||currentCustomer.shopName||currentCustomer.name)||'-'),content:d,size:'sm',actions:ok.length?
+    [{label:'ยกเลิก',variant:'glass',value:false},{label:'ใส่ตะกร้า',variant:'gold',value:true,onClick:()=>chatAddApply(job,ok)}]:[{label:'ปิด',variant:'glass',value:false}]});
+}
+let _chatAddBusy=false;
+function chatAddApply(job,ok){
+  if(_chatAddBusy) return; _chatAddBusy=true;   /* กดรัว 2 ครั้ง = ใส่ครั้งเดียว */
+  const put=ok.filter(chatAddPut);
+  if(put.length){ saveCart(); if(job.m) idbGet(CHATADD.KEY).catch(()=>[]).then(a=>idbSet(CHATADD.KEY,((a||[]).concat(job.m)).slice(-100))); }
+  renderProducts(); renderCart(); renderCartHistory(); renderCartBadge(); renderStrips();
+  goCart();
+  if(put.length===ok.length) showToast('ใส่ตะกร้าแล้ว '+put.length+' รายการ','success');
+  else showToast('ใส่ได้ '+put.length+' จาก '+ok.length+' รายการ (ที่เหลือติดโควต้า)','warning');
+  setTimeout(()=>{ _chatAddBusy=false; },1500);
+}
+let _chatJob=null; try{ _chatJob=chatAddRead(); }catch(e){}
+boot().then(()=>chatAddRun(_chatJob)).catch(e=>console.warn('[chatAdd]',e));
 </script>
 <!-- ═══ 🎛️ แผงปรับหน้าตา (v4.05) — เปิดด้วย ?tweak=1 หรือแตะเลขเวอร์ชัน 5 ครั้ง ═══ -->
 <button id="uiTweakFab" onclick="toggleTweak()" title="ปรับหน้าตา">🎛️</button>
