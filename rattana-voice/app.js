@@ -57,7 +57,8 @@
   // ───────── state ─────────
   const S = {
     health: null, boot: null,
-    form: { announcement_type: 'discount', style: 'sales' },
+    form: { announcement_type: 'general', style: 'sales' },
+    styleAuto: true, lastAi: '', undo: [],
     pace: 'normal', volumeDb: 0, voiceId: null,
     promotionId: null, scriptId: null, lastGen: null, template: null,
   };
@@ -267,7 +268,6 @@
   }
 
   // ───────── 2. create ─────────
-  const FIELDS = ['product_name', 'details', 'regular_price', 'promo_price', 'discount', 'start_date', 'end_date', 'conditions', 'extra_message'];
 
   function chipGroup(el, items, selected, onPick) {
     el.innerHTML = items.map((t) => `<button type="button" class="rt-chip" data-key="${t.key}" aria-pressed="${t.key === selected}">${esc(t.label)}</button>`).join('');
@@ -298,8 +298,7 @@
 
   function initCreate() {
     const b = S.boot;
-    chipGroup($('#typeChips'), b.types, S.form.announcement_type, (k) => { S.form.announcement_type = k; });
-    chipGroup($('#styleChips'), b.styles, S.form.style, (k) => { S.form.style = k; });
+    chipGroup($('#styleChips'), [{ key: 'auto', label: 'ให้ AI เลือก' }, ...b.styles], 'auto', (k) => { S.styleAuto = k === 'auto'; if (k !== 'auto') S.form.style = k; });
     segGroup($('#paceSeg'), b.paces, S.pace, (k) => { S.pace = k; });
     segGroup($('#volumeSeg'), b.volumes.map((v) => ({ key: String(v.db), label: v.label })), String(S.volumeDb), (k) => { S.volumeDb = Number(k); });
     fillBranchSelect($('#f_branch'), { value: localStorage.getItem(LS.branch) || '' });
@@ -316,6 +315,17 @@
     $('#scriptText').addEventListener('input', () => { updateScriptMeta(); if ($('#scriptText').value.trim()) unlock(3); });
     $('#step1').addEventListener('submit', (e) => { e.preventDefault(); writeScript($('#btnWrite')); });
     $('#btnRewrite').addEventListener('click', () => writeScript($('#btnRewrite')));
+    $('#btnEdit').addEventListener('click', () => writeScript($('#btnEdit'), $('#editText').value.trim()));
+    $('#editText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#btnEdit').click(); } });
+    $('#editChips').addEventListener('click', (e) => { const c = e.target.closest('[data-edit]'); if (c) writeScript(c, c.dataset.edit); });
+    $('#btnUndo').addEventListener('click', () => {
+      const prev = S.undo.pop();
+      if (!prev) return;
+      $('#scriptText').value = prev.text; $('#scriptTitle').value = prev.title; S.lastAi = prev.lastAi;
+      $('#scriptWarn').innerHTML = prev.warn;
+      $('#btnUndo').hidden = !S.undo.length;
+      updateScriptMeta();
+    });
     $('#btnToVoice').addEventListener('click', () => {
       if (!$('#scriptText').value.trim()) return UI.toast('กรุณาใส่ข้อความประกาศก่อน', { type: 'warning' });
       unlock(3); $('#step3').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -347,8 +357,10 @@
     box.innerHTML = `<span class="rt-badge ${cls}">${ico(icon, 13)}${esc(msg)}</span>`;
   }
 
+  function setBrief(v) { const f = $('#f_brief'); f.value = v; f.dispatchEvent(new Event('input', { bubbles: true })); }
+
   function resetCreate() {
-    FIELDS.forEach((f) => { $(`#f_${f}`).value = ''; $(`#f_${f}`).placeholder = $(`#f_${f}`).dataset.ph || $(`#f_${f}`).placeholder; });
+    setBrief(''); $('#editText').value = ''; S.lastAi = ''; S.undo = []; $('#btnUndo').hidden = true;
     $('#scriptText').value = ''; $('#scriptTitle').value = ''; $('#scriptWarn').innerHTML = ''; $('#scriptSample').hidden = true;
     S.template = null; $('#templateNote').hidden = true;
     S.promotionId = S.scriptId = S.lastGen = null;
@@ -381,8 +393,7 @@
   }
 
   function formData() {
-    const d = { ...S.form };
-    FIELDS.forEach((f) => { d[f] = $(`#f_${f}`).value.trim(); });
+    const d = { ...S.form, style: S.styleAuto ? 'auto' : S.form.style, brief: $('#f_brief').value.trim() };
     d.branch_id = $('#f_branch').value;
     const br = S.boot.branches.find((b) => b.id === d.branch_id);
     d.branch_name = br && !br.is_sample ? br.name : '';
@@ -391,35 +402,49 @@
     return d;
   }
 
-  async function writeScript(btn) {
-    const d = formData();
-    if (!d.product_name && !d.details && !d.extra_message) {
-      UI.toast('กรอกชื่อสินค้า รายละเอียด หรือข้อความเพิ่มเติม อย่างน้อย 1 ช่อง', { type: 'warning' });
-      $('#f_product_name').focus();
-      return;
-    }
-    if (d.start_date && d.end_date && d.end_date < d.start_date) return UI.toast('วันสิ้นสุดต้องไม่ก่อนวันเริ่มต้น', { type: 'warning' });
-    if ($('#scriptText').value.trim() && btn.id === 'btnWrite' && !await UI.confirm({ variant: 'gold', title: 'เขียนสคริปต์ใหม่?', message: 'ข้อความเดิมในขั้นตอนที่ 2 จะถูกแทนที่', confirmText: 'เขียนใหม่' })) return;
+  const notice = (text, warn) => `<div class="rt-card rt-pad-sm rv-notice ${warn ? 'rv-notice-warn' : ''}">${ico(warn ? 'alert' : 'sparkles', 18)}<span>${esc(text)}</span></div>`;
 
+  /** Write from the brief, or (with `instruction`) change the current script. */
+  async function writeScript(btn, instruction) {
+    const d = formData();
+    const current = $('#scriptText').value.trim();
+    const editing = instruction !== undefined;
+    if (editing) {
+      if (!current) return UI.toast('ยังไม่มีสคริปต์ให้แก้ กด “ถัดไป” ในขั้นที่ 1 ก่อน', { type: 'warning' });
+      if (!instruction) { UI.toast('พิมพ์ว่าอยากให้ AI แก้อะไร', { type: 'warning' }); $('#editText').focus(); return; }
+      Object.assign(d, { instruction, current_script: current, script_edited: current !== S.lastAi });
+    } else {
+      if (!d.brief) { UI.toast('พิมพ์สิ่งที่อยากประกาศก่อน', { type: 'warning' }); $('#f_brief').focus(); return; }
+      if (current && current !== S.lastAi && !await UI.confirm({ variant: 'gold', title: 'เขียนสคริปต์ใหม่?', message: 'ข้อความที่แก้ไว้ในขั้นที่ 2 จะถูกแทนที่ (กดย้อนกลับได้)', confirmText: 'เขียนใหม่' })) return;
+    }
+    if (S.writing) return;
+    S.writing = true;
     UI.setLoading(btn, true);
     const t0 = Date.now();
-    const tick = setInterval(() => { $('#scriptMeta').textContent = `AI กำลังเขียนสคริปต์… ${Math.round((Date.now() - t0) / 1000)} วินาที`; }, 500);
+    const tick = setInterval(() => { $('#scriptMeta').textContent = `AI กำลัง${editing ? 'แก้' : 'เขียน'}สคริปต์… ${Math.round((Date.now() - t0) / 1000)} วินาที`; }, 500);
     unlock(2);
     $('#scriptText').disabled = true;
     try {
       const r = await api('/api/script', { method: 'POST', body: d });
+      if (current) S.undo.push({ text: $('#scriptText').value, title: $('#scriptTitle').value, lastAi: S.lastAi, warn: $('#scriptWarn').innerHTML });
+      $('#btnUndo').hidden = !S.undo.length;
       $('#scriptText').value = r.script;
-      if (r.title) $('#scriptTitle').value = r.title;
+      S.lastAi = r.script.trim();
+      if (r.title && (!editing || !$('#scriptTitle').value.trim())) $('#scriptTitle').value = r.title;
+      if (S.styleAuto && r.style) S.form.style = r.style;
+      if (r.type) S.form.announcement_type = r.type;
       S.promotionId = r.promotionId; S.scriptId = r.scriptId;
+      if (editing) $('#editText').value = '';
       $('#scriptSample').hidden = r.provider !== 'template';
       $('#scriptSample').textContent = 'เขียนจากแม่แบบ (ไม่ใช้ AI)';
-      $('#scriptWarn').innerHTML = (r.warnings || []).map((w) => `<div class="rt-card rt-pad-sm rv-notice rv-notice-warn">${ico('alert', 18)}<span>${esc(w)}</span></div>`).join('');
+      $('#scriptWarn').innerHTML = (r.warnings || []).map((w) => notice(w, true)).join('') + (r.tips || []).map((w) => notice(w, false)).join('');
       unlock(3);
-      UI.toast('AI เขียนสคริปต์เสร็จแล้ว ตรวจและแก้ไขได้', { type: 'success' });
+      UI.toast(editing ? 'AI แก้สคริปต์แล้ว' : 'AI เขียนสคริปต์เสร็จแล้ว ตรวจและแก้ไขได้', { type: 'success' });
       $('#step2').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) {
-      showError(e, 'AI เขียนสคริปต์ไม่สำเร็จ');
+      showError(e, editing ? 'AI แก้สคริปต์ไม่สำเร็จ' : 'AI เขียนสคริปต์ไม่สำเร็จ');
     } finally {
+      S.writing = false;
       clearInterval(tick);
       $('#scriptText').disabled = false;
       UI.setLoading(btn, false);
@@ -502,7 +527,7 @@
         body: {
           text, voice_id: voice.id, style: S.form.style, pace: S.pace, speed: Number($('#speed').value), volume_db: S.volumeDb,
           branch_id: $('#f_branch').value, promotion_id: S.promotionId, script_id: S.scriptId,
-          title: $('#scriptTitle').value.trim() || $('#f_product_name').value.trim() || typeLabel(S.form.announcement_type),
+          title: $('#scriptTitle').value.trim() || $('#f_brief').value.trim().split('\n')[0].slice(0, 40) || typeLabel(S.form.announcement_type),
         },
       });
       S.lastGen = r.generation;
@@ -592,18 +617,17 @@
     resetCreate();
     S.template = t;
     S.form.announcement_type = t.type; S.form.style = t.style;
-    setChip($('#typeChips'), t.type); setChip($('#styleChips'), t.style);
-    FIELDS.forEach((f) => {
-      const el = $(`#f_${f}`);
-      el.dataset.ph ??= el.placeholder;
-      el.value = t.fill?.[f] || '';
-      el.placeholder = t.hint?.[f] || el.dataset.ph;
-    });
+    S.styleAuto = false; setChip($('#styleChips'), t.style);
+    setBrief(t.brief || '');
     const n = $('#templateNote');
     n.hidden = false;
     n.innerHTML = `<span class="rt-badge rt-badge-gold">${ico('template', 13)}แม่แบบ: ${esc(t.title)}</span>`;
     location.hash = '#create';
-    setTimeout(() => $('#f_product_name').focus(), 200);
+    setTimeout(() => { // put the cursor on the first blank
+      const f = $('#f_brief'); f.focus();
+      const m = /\[[^\]]*\]/.exec(f.value);
+      if (m) f.setSelectionRange(m.index, m.index + m[0].length);
+    }, 200);
   }
   async function pickTemplate(e) {
     const v = await UI.menu(e.currentTarget, S.boot.templates.map((t) => ({ label: t.title, value: t.key })), { title: 'เลือกแม่แบบประกาศ' });
