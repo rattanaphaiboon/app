@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v7.02</title>
+<title>Rattana ยอดหนี้คงค้าง v7.03</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -997,7 +997,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v7.02</span>
+      <span class="app-ver">v7.03</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -8226,6 +8226,18 @@ async function apTLoop(){
   } finally { apTBusy = false; }
   if (here()) apTRender();
 }
+const apTFull = new Map(), apTFullQ = new Set(); let apTFullTm = null;   // v7.03: ยอดบิลเต็ม (ชีทรายการสินค้า) — บิลที่ตัดบางส่วนแล้วยอดในชีทหนี้เหลือน้อยลง
+function apTFullNeed(doc){ if (apTFull.has(doc)) return; apTFull.set(doc, undefined); apTFullQ.add(doc); if (!apTFullTm) apTFullTm = setTimeout(apTFullLoad, 300); }
+async function apTFullLoad(){
+  const docs = [...apTFullQ].slice(0, 30); docs.forEach(d => apTFullQ.delete(d));
+  try {
+    const rows = await gvizCsv(CONFIG.itemsSheetId, 'DS_DC', `select B, sum(N) where ${docs.map(d => `B='${d.replace(/'/g, "\'")}'`).join(' or ')} group by B label B 'doc', sum(N) 'amt'`, 90000);
+    rows.forEach(r => { if (docs.includes(r.doc)) apTFull.set(r.doc, parseNum(r.amt)); });
+  } catch (e){ console.warn('[apTFull]', e && e.message); }
+  docs.forEach(d => { if (apTFull.get(d) === undefined) apTFull.set(d, null); });   // null = หายอดเต็มไม่ได้
+  apTFullTm = apTFullQ.size ? setTimeout(apTFullLoad, 300) : null;
+  apTRender(); if (apTPopK && !(document.activeElement && document.activeElement.classList.contains('ap-why'))) apTPop(apTPopK);
+}
 function apTBills(x){   // v6.98: ยอดบิล / จ่ายรวมบิล / หัก CN
   const d = x.d, parts = [], cn = [], miss = [], amtOf = (doc, dm) => { const rs = allRows.filter(r => r.docNo === doc); return rs.length ? rs.reduce((s, r) => s + r.amount, 0) : dm && parseNum(dm.total) ? parseNum(dm.total) : null; };
   let paid = x.a;
@@ -8233,18 +8245,26 @@ function apTBills(x){   // v6.98: ยอดบิล / จ่ายรวมบ�
   x.docs.forEach(doc => {
     const dm = d ? (doc === x.docs[0] ? d : (payInfoCache.get(doc) || [])[0]) : null, a = amtOf(doc, dm);
     if (a == null) miss.push(doc);
-    (a != null && a < 0 ? cn : parts).push({ doc, a });
+    (a != null && a < 0 ? cn : parts).push({ doc, a, left: a, dm: parseNum((dm || (payInfoCache.get(doc) || [])[0] || {}).total) });
     if (dm){ paid += parseNum(dm.paid); if (parseNum(dm.cn)) cn.push({ doc: (String(dm.note || '').match(/\[CN:\s*([^\]]+)\]/) || [])[1] || '', a: -Math.abs(parseNum(dm.cn)) }); }
   });
+  let pend = false, unk = false;
+  const sumA = a => a.reduce((s, p) => s + (p.a || 0), 0);
+  parts.forEach(p => { if (p.dm > p.a && p.a != null) p.a = p.dm; });
+  if (!miss.length && parts.length && paid - sumA(parts) - sumA(cn) > 0.009) parts.forEach(p => {   // ดูเหมือนเกิน → เช็กยอดเต็มก่อนเตือน
+    if (p.dm) return;
+    apTFullNeed(p.doc); const f = apTFull.get(p.doc);
+    if (f === undefined) pend = true; else if (f === null) unk = true; else if (f > p.a) p.a = f;
+  });
   const row = (l, v, b) => `<div class="ap-x"${b ? ' style="font-weight:700"' : ''}><span>${l}</span><span>${v}</span></div>`, sum = a => a.reduce((s, p) => s + (p.a || 0), 0);
-  const many = parts.length > 1, val = p => p.a == null ? 'ไม่พบยอด' : fmtBaht(p.a), net = sum(parts) + sum(cn), df = Math.round((paid - net) * 100) / 100;
+  const many = parts.length > 1, val = p => p.a == null ? 'ไม่พบยอด' : fmtBaht(p.a) + (p.a - p.left > 0.009 ? `<br><span class="ap-sub">คงเหลือในระบบ ${fmtBaht(p.left)}</span>` : ''), net = sum(parts) + sum(cn), df = Math.round((paid - net) * 100) / 100;
   let h = many ? row(`🔗 จ่ายรวม ${parts.length} บิล`, '', 1) + parts.map(p => row('&nbsp;&nbsp;' + escapeHtml(p.doc), val(p))).join('') + (miss.length ? '' : row('รวมยอดบิล', fmtBaht(sum(parts)), 1)) : parts.map(p => row('ยอดบิล', val(p))).join('');
   h += cn.map(p => row('🔖 หัก CN ' + escapeHtml(p.doc), '−' + fmtBaht(Math.abs(p.a)))).join('');
   if (cn.length && !miss.length) h += row('ต้องจ่าย', fmtBaht(net), 1);
   const pay = row('ยอดที่กรอก', fmtBaht(x.a)) + (Math.abs(paid - x.a) >= 0.01 ? row('จ่ายทั้งหมด (รวมเงินสด/โอน/เช็ค)', fmtBaht(paid)) : '');
   const html = `<div style="border-radius:8px;background:var(--bg);padding:6px 10px;margin:6px 0">${h}</div>` + pay
-    + (miss.length || !parts.length ? '' : row('เทียบกับยอดบิล', df === 0 ? '✅ พอดี' : df > 0 ? 'เกิน ' + fmtBaht(df) : 'ขาด ' + fmtBaht(-df)));
-  return { html, over: miss.length || !parts.length || df < 0.01 ? 0 : df };
+    + (miss.length || !parts.length ? '' : row('เทียบกับยอดบิล' + (unk ? 'ที่เหลือ' : ''), pend ? '⏳ กำลังเช็กยอดเต็ม' : df === 0 ? '✅ พอดี' : df > 0 ? 'เกิน ' + fmtBaht(df) : 'ขาด ' + fmtBaht(-df)));
+  return { html, over: pend || miss.length || !parts.length || df < 0.01 ? 0 : df };
 }
 function apTBody(x, pre){
   const p = apTDone[x.k], q = escapeAttr(JSON.stringify(x.k)), acc = apTBtn() && apTRole === 'a', id = (pre.endsWith('P') ? 'apP' : 'apT') + apTList.indexOf(x);
