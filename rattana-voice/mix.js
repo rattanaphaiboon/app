@@ -8,6 +8,34 @@
   const db2gain = (d) => 10 ** (d / 20);
   const LAME = new URL('vendor/lamejs.js', document.currentScript.src).href;
 
+  // ───────── songs that come with the app (original, made by scripts/make-music.py) ─────────
+  const MUSIC = new URL('music/', document.currentScript.src).href;
+  const VER = new URL(document.currentScript.src).search; // same content hash as this file
+  const song = (key, name, samples) => ({ id: `app:${key}`, name, samples, seconds: samples / RATE, builtin: true, url: `${MUSIC}${key}.mp3${VER}` });
+  const BUILTIN = [
+    song('happy', 'สดใส ช้อปเพลิน', 1512000),
+    song('pop', 'ป๊อปคึกคัก โปรแรง', 1365677),
+    song('hurry', 'เร่งด่วน แฟลชเซล', 1227130),
+    song('warm', 'อบอุ่น สุภาพ', 1840696),
+    song('chill', 'ชิล ๆ เดินสบาย', 1512000),
+    song('thai', 'ไทยร่วมสมัย', 1628308),
+  ];
+  /** Bytes of a song, from the app or from this device. */
+  async function data(s) {
+    if (!s.builtin) return s.data.slice(0);
+    const r = await fetch(s.url);
+    if (!r.ok) throw new Error('โหลดเพลงไม่สำเร็จ');
+    return r.arrayBuffer();
+  }
+  /** Decoded song. App songs are cut to their exact loop length (some browsers keep MP3 padding). */
+  async function load(s) {
+    const buf = await decode(await data(s));
+    if (!s.builtin || buf.length === s.samples) return buf;
+    const skip = buf.length - s.samples >= 1105 ? 1105 : 0, out = new AudioBuffer({ numberOfChannels: buf.numberOfChannels, length: s.samples, sampleRate: RATE });
+    for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(skip, skip + s.samples), c);
+    return out;
+  }
+
   // ───────── music on this device ─────────
   const idb = () => new Promise((ok, no) => {
     const r = indexedDB.open('voice-for-ads', 1);
@@ -81,7 +109,7 @@
     const lv = loudness(voice), lm = loudness(music);
     const match = ctx.createGain(); match.gain.value = lm ? Math.min(8, lv / lm) : 1;
     const start = Math.min(Math.max(0, opts.start || 0), Math.max(0, music.duration - 1));
-    ms.loop = true; ms.loopStart = start; ms.loopEnd = music.duration;
+    ms.loop = true; ms.loopStart = opts.seamless ? 0 : start; ms.loopEnd = music.duration;
     dg.gain.setValueCurveAtTime(duckCurve(voice, opts, total), at, total);
     const fade = Math.max(0.5, Math.min(opts.outro || 0.5, 4)), fin = Math.min(0.6, total / 4);
     fg.gain.setValueAtTime(0.0001, at);
@@ -145,5 +173,5 @@
     return Math.abs(d) < 2 ? 'เสียงพูดกับเพลงดังใกล้กัน' : d > 0 ? `เสียงพูดดังกว่าเพลงราว ${d} dB` : `เพลงดังกว่าเสียงพูดราว ${-d} dB`;
   }
 
-  window.VFAMix = { list, add, remove, decode, play, render, encode, balance, loudness };
+  window.VFAMix = { BUILTIN, data, load, list, add, remove, decode, play, render, encode, balance, loudness };
 })();

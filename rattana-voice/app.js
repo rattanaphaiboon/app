@@ -662,10 +662,11 @@
           <label for="mxSong">เพลง</label>
           <div class="rv-edit-row">
             <select class="rt-select rv-full" id="mxSong"></select>
-            <label class="rt-btn rt-btn-gold rv-file">${ico('plus', 18)}เลือกเพลงจากเครื่อง<input type="file" id="mxFile" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg"></label>
+            <button type="button" class="rt-btn rt-btn-gold" id="mxTry"></button>
+            <label class="rt-btn rt-btn-glass rv-file">${ico('plus', 18)}เพิ่มเพลงของฉัน<input type="file" id="mxFile" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg"></label>
             <button type="button" class="rt-btn rt-btn-glass rt-btn-icon" id="mxDel" aria-label="ลบเพลงนี้ออกจากเครื่อง">${ico('trash', 18)}</button>
           </div>
-          <span class="rt-help">เพลงเก็บในเครื่องนี้ ใช้ซ้ำได้ ไม่เกิน 25 MB ต่อเพลง · ใช้เฉพาะเพลงที่มีสิทธิ์เปิดในร้าน</span>
+          <span class="rt-help">เพลงในแอปแต่งขึ้นใหม่ ใช้ในร้านได้ฟรี · เพลงที่เพิ่มเองเก็บในเครื่องนี้ ไม่เกิน 25 MB ใช้เฉพาะเพลงที่มีสิทธิ์เปิด</span>
         </div>
         <div class="rv-form-grid">
           <div class="rt-field"><label for="mxVoice">เสียงพูด <b id="mxVoiceOut"></b></label><input type="range" class="rv-range" id="mxVoice" min="0" max="150" step="5"></div>
@@ -694,33 +695,39 @@
     const el = (id) => $(`#${id}`, box);
     let songs = [], voiceBuf = null, musicBuf = null, musicFor = '', start = 0, mixed = null, busy = false;
     const changed = () => { mixed = null; if (el('mxSave')) el('mxSave').disabled = false; };
-    const opts = () => ({ voice: mixOpt.voice / 100, music: mixOpt.music / 100, duck: mixOpt.duck, intro: mixOpt.intro, outro: mixOpt.outro, start });
+    const opts = () => ({ voice: mixOpt.voice / 100, music: mixOpt.music / 100, duck: mixOpt.duck, intro: mixOpt.intro, outro: mixOpt.outro, start, seamless: musicFor.startsWith('app:') });
     const status = (t) => { if (el('mxStatus')) el('mxStatus').textContent = t; };
-    const showPlay = () => { if (el('mxPlay')) el('mxPlay').innerHTML = mixPlayer ? `${ico('pause', 20)}หยุด` : `${ico('play', 20)}ฟังพร้อมเพลง`; };
+    const showPlay = () => {
+      if (el('mxTry')) el('mxTry').innerHTML = mixPlayer?.tryOnly ? `${ico('pause', 18)}หยุด` : `${ico('play', 18)}ลองฟังเพลง`;
+      if (el('mxPlay')) el('mxPlay').innerHTML = mixPlayer && !mixPlayer.tryOnly ? `${ico('pause', 20)}หยุด` : `${ico('play', 20)}ฟังพร้อมเพลง`;
+    };
+    const current = () => songs.find((x) => x.id === mixOpt.musicId);
+    const loadSongs = async () => { const mine = await VFAMix.list().catch(() => null); songs = [...VFAMix.BUILTIN, ...(mine || [])]; return Boolean(mine); };
     const showStart = () => { el('mxStartOut').textContent = fmtDur(start); };
     function showLevels() {
       el('mxVoice').value = mixOpt.voice; el('mxMusic').value = mixOpt.music; el('mxDuck').checked = mixOpt.duck;
       el('mxVoiceOut').textContent = `${mixOpt.voice}%`; el('mxMusicOut').textContent = `${mixOpt.music}%`;
       el('mxBal').textContent = VFAMix.balance(mixOpt.voice / 100, mixOpt.music / 100, mixOpt.duck);
-      mixPlayer?.level(mixOpt.voice / 100, mixOpt.music / 100);
+      mixPlayer?.level?.(mixOpt.voice / 100, mixOpt.music / 100);
     }
     function showSongs() {
-      el('mxSong').innerHTML = songs.length ? songs.map((s) => `<option value="${s.id}">${esc(s.name)} (${fmtDur(s.seconds)})</option>`).join('') : '<option value="">ยังไม่มีเพลง กด “เลือกเพลงจากเครื่อง”</option>';
+      const group = (label, rows) => (rows.length ? `<optgroup label="${label}">${rows.map((s) => `<option value="${s.id}">${esc(s.name)} (${fmtDur(s.seconds)})</option>`).join('')}</optgroup>` : '');
+      el('mxSong').innerHTML = group('เพลงในแอป', songs.filter((s) => s.builtin)) + group('เพลงของฉัน', songs.filter((s) => !s.builtin));
       if (!songs.some((s) => s.id === mixOpt.musicId)) mixOpt.musicId = songs[0]?.id || '';
-      el('mxSong').value = mixOpt.musicId; el('mxDel').disabled = !songs.length;
-      const s = songs.find((x) => x.id === mixOpt.musicId);
+      el('mxSong').value = mixOpt.musicId; const s = current();
+      el('mxDel').hidden = !s || s.builtin;
       el('mxStart').max = s ? Math.max(0, Math.floor(s.seconds) - 5) : 0;
       start = 0; el('mxStart').value = 0; showStart(); saveMixOpt(); changed();
     }
     async function ready() {
-      const s = songs.find((x) => x.id === mixOpt.musicId);
+      const s = current();
       if (!s) throw new Error('เลือกเพลงก่อน');
       if (!voiceBuf) {
         const r = await fetch(audioUrl(g.id));
         if (!r.ok) throw new Error('โหลดไฟล์เสียงพูดไม่สำเร็จ');
         voiceBuf = await VFAMix.decode(await r.arrayBuffer());
       }
-      if (musicFor !== s.id) { musicBuf = await VFAMix.decode(s.data.slice(0)); musicFor = s.id; }
+      if (musicFor !== s.id) { musicBuf = await VFAMix.load(s); musicFor = s.id; }
     }
     async function run(btn, fn) {
       if (busy) return;
@@ -741,21 +748,33 @@
     el('mxOn').onchange = async (e) => {
       el('mxBody').hidden = !e.target.checked;
       if (!e.target.checked) { stopMix(); showPlay(); return; }
-      try { songs = await VFAMix.list(); } catch { songs = []; UI.toast('อ่านเพลงในเครื่องไม่ได้ (โหมดส่วนตัวของเบราว์เซอร์อาจปิดไว้)', { type: 'warning' }); }
-      showSongs(); showLevels();
+      if (!await loadSongs()) UI.toast('อ่านเพลงในเครื่องไม่ได้ (โหมดส่วนตัวของเบราว์เซอร์อาจปิดไว้)', { type: 'warning' });
+      showSongs(); showLevels(); showPlay();
     };
     el('mxFile').onchange = async (e) => {
       const file = e.target.files[0]; e.target.value = '';
       if (!file) return;
       stopMix(); showPlay(); status('กำลังเปิดเพลง…');
-      try { const s = await VFAMix.add(file); songs = await VFAMix.list(); mixOpt.musicId = s.id; showSongs(); status('เพิ่มเพลงแล้ว กด “ฟังพร้อมเพลง”'); }
+      try { const s = await VFAMix.add(file); await loadSongs(); mixOpt.musicId = s.id; showSongs(); status('เพิ่มเพลงแล้ว กด “ฟังพร้อมเพลง”'); }
       catch (err) { status(''); showError(err, 'เพิ่มเพลงไม่สำเร็จ'); }
     };
     el('mxSong').onchange = (e) => { stopMix(); showPlay(); mixOpt.musicId = e.target.value; showSongs(); };
     el('mxDel').onclick = async () => {
-      const s = songs.find((x) => x.id === mixOpt.musicId);
-      if (!s || !await UI.confirm({ variant: 'reject', title: `ลบ “${s.name}”?`, message: 'ลบออกจากเครื่องนี้ ไฟล์ที่ผสมไว้แล้วยังอยู่', confirmText: 'ลบ' })) return;
-      stopMix(); showPlay(); await VFAMix.remove(s.id); songs = await VFAMix.list(); showSongs();
+      const s = current();
+      if (!s || s.builtin || !await UI.confirm({ variant: 'reject', title: `ลบ “${s.name}”?`, message: 'ลบออกจากเครื่องนี้ ไฟล์ที่ผสมไว้แล้วยังอยู่', confirmText: 'ลบ' })) return;
+      stopMix(); showPlay(); await VFAMix.remove(s.id); await loadSongs(); showSongs();
+    };
+    el('mxTry').onclick = () => {
+      const was = mixPlayer?.tryOnly, s = current();
+      stopMix(); showPlay();
+      if (was || !s) return;
+      listPlayer.pause(); $('#rvAudio')?.pause();
+      const url = s.builtin ? s.url : URL.createObjectURL(new Blob([s.data])), a = new Audio(url);
+      a.loop = true;
+      mixPlayer = { tryOnly: true, stop() { a.pause(); if (!s.builtin) URL.revokeObjectURL(url); } };
+      const me = mixPlayer;
+      a.play().catch((e) => { if (mixPlayer !== me) return; stopMix(); showPlay(); showError(e, 'เล่นเพลงไม่ได้'); });
+      showPlay(); status('กำลังฟังเพลงอย่างเดียว');
     };
     for (const [id, k] of [['mxVoice', 'voice'], ['mxMusic', 'music']]) el(id).oninput = (e) => { mixOpt[k] = Number(e.target.value); saveMixOpt(); changed(); showLevels(); };
     box.onclick = (e) => {
@@ -771,7 +790,9 @@
     el('mxDuck').onchange = (e) => { mixOpt.duck = e.target.checked; saveMixOpt(); changed(); stopMix(); showPlay(); showLevels(); };
     el('mxStart').oninput = (e) => { start = Number(e.target.value); showStart(); changed(); stopMix(); showPlay(); };
     el('mxPlay').onclick = () => {
-      if (mixPlayer) { stopMix(); showPlay(); return; }
+      const was = mixPlayer && !mixPlayer.tryOnly;
+      stopMix(); showPlay();
+      if (was) return;
       listPlayer.pause(); $('#rvAudio')?.pause();
       run(el('mxPlay'), async () => {
         await ready();
