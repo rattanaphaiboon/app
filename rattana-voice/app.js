@@ -1,4 +1,4 @@
-/* RATTANA VOICE v1.0 — frontend. All API keys stay on the server. */
+/* Voice For Adds v1.0 — frontend. All API keys stay on the server. */
 (() => {
   'use strict';
   const UI = window.RattanaUI;
@@ -113,7 +113,7 @@
 
   async function askAccessCode() {
     S._lastCode = '';
-    const code = await codePopup({ icon: 'question', title: 'รหัสเข้าใช้งาน', message: 'ใส่รหัสเข้าใช้งาน RATTANA VOICE ของร้าน', label: 'รหัสเข้าใช้งาน' });
+    const code = await codePopup({ icon: 'question', title: 'รหัสเข้าใช้งาน', message: 'ใส่รหัสเข้าใช้งาน Voice For Adds ของร้าน', label: 'รหัสเข้าใช้งาน' });
     if (!code) return false;
     try {
       const r = await api('/api/session', { method: 'POST', body: { code } });
@@ -157,7 +157,7 @@
     $$('[data-page]').forEach((s) => { s.hidden = s.dataset.page !== target; });
     $$('[data-nav]').forEach((a) => (a.dataset.nav === target ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
     UI.menuOpen(false);
-    document.title = `${MENU.find((m) => m.page === target).label} · RATTANA VOICE v1.0`;
+    document.title = `${MENU.find((m) => m.page === target).label} · Voice For Adds v1.0`;
     loaders[target]?.();
     window.scrollTo({ top: 0 });
   }
