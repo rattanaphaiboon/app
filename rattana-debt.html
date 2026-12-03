@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v6.91</title>
+<title>Rattana ยอดหนี้คงค้าง v6.92</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -997,7 +997,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v6.91</span>
+      <span class="app-ver">v6.92</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -7586,6 +7586,77 @@ function piShortHtml(docNo){   // v6.73: กล่องคิดยอดขา
                    : piRow('ขาดอีก', 'ไม่ขาด (จ่ายมาเท่ากับหรือเกินยอดบิล — ตรวจอีกที)'));
 }
 
+/* ── v6.92: อ่านสลิปโอนที่คนขับแนบใน D-Man (เฉพาะ Bplus) — แค่ช่วยดูในป๊อปอัพ ไม่เขียนอะไรลงชีต ไม่ล็อก
+   รูปเป็นภาพถ่ายหน้าจอบ่อย อ่านเพี้ยนได้ → หา "ยอดที่คนขับกรอก" ในข้อความก่อน · ไม่เจอค่อยบอกยอดที่อ่านได้ให้ตรวจเอง */
+const dmSlipCache = new Map();
+let dmSlipQueue = Promise.resolve();
+function dmImgId(u){ const m = String(u || '').match(/\/d\/([\w-]{20,})/) || String(u || '').match(/[?&]id=([\w-]{20,})/); return m ? m[1] : ''; }
+function dmHasAmt(text, amt){   // ยอดตรงตัวอยู่ในข้อความไหม (ทน , . เว้นวรรคเพี้ยน)
+  const want = Number(amt).toFixed(2).replace('.', '');
+  return String(text || '').split('\n').some(l => (l.match(/[0-9][0-9., ]*[0-9]/g) || []).some(t => t.replace(/[^0-9]/g, '') === want && /[.,] ?[0-9]{2}$/.test(t.trim())));
+}
+async function dmSlipRead(url, amt){
+  const id = dmImgId(url);
+  if (!id) throw new Error('no id');
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 30000);
+  let blob;
+  try {
+    const res = await fetch('https://lh3.googleusercontent.com/d/' + id + '=w2000', { credentials: 'omit', signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    blob = await res.blob();
+  } finally { clearTimeout(tm); }
+  let qr = { kind: 'err' };
+  try { qr = await slipFkQr(blob); } catch (e) {}
+  const w = await slipOcrWorker(), texts = [];
+  let seen = false, read = null, date = null;
+  for (const prep of [slipOcrPrep, slipOcrPrep2]){
+    const t = ((await w.recognize(await prep(blob))).data.text) || '';
+    texts.push(t);
+    if (dmHasAmt(t, amt)) seen = true;
+    if (read == null) read = slipOcrAmount(t);
+    if (!date) date = slipOcrDate2(t);
+    if (seen && date) break;
+  }
+  if (!date) date = slipRefDate(qr.ref, texts.join('\n'));
+  return { qr, seen, read, date, fut: !date && texts.some(slipFkFuture) };
+}
+function dmSlipHtml(o, amt, at, docs){
+  const L = [];
+  let cls = 'ok';
+  if (o.seen) L.push(`✅ ยอดในสลิป ฿${fmtBaht(amt)} ตรงกับที่คนขับกรอก`);
+  else if (o.read != null){ cls = 'warn'; L.push(`⚠️ อ่านยอดในสลิปได้ ฿${fmtBaht(o.read)} แต่คนขับกรอก ฿${fmtBaht(amt)} — ดูรูปอีกที (อาจอ่านเพี้ยน)`); }
+  else { cls = 'warn'; L.push('⚠️ อ่านยอดในสลิปไม่ออก — ดูรูปเอง'); }
+  if (o.date) L.push(`📅 วันที่ในสลิป ${o.date.split('-').reverse().join('/')}`);
+  else L.push('📅 อ่านวันที่ในสลิปไม่ออก');
+  if (o.qr.kind === 'slip'){
+    const red = [];
+    if (o.qr.bad) red.push('คิวอาร์ผิดรูปแบบ');
+    const old = slipFkRefs.get(o.qr.ref);
+    if (old && !docs.some(d => old.includes(d))) red.push('สลิปซ้ำ เคยแนบในแอปกับบิล ' + escapeHtml(old));
+    if (red.length){ cls = 'warn'; L.push('🚨 <b>' + red.join(' · ') + '</b> — ให้บัญชีเช็กยอดโอน'); }
+    else L.push('🔳 อ่านคิวอาร์ได้ เลขอ้างอิง ' + escapeHtml(o.qr.ref));
+  } else if (o.qr.kind === 'none') L.push('🔳 อ่านคิวอาร์ในรูปไม่ออก');
+  if (o.fut){ cls = 'warn'; L.push('🚨 <b>วันที่ในสลิปเป็นวันในอนาคต</b> — ให้บัญชีเช็กยอดโอน'); }
+  L.push('<span style="color:var(--muted)">แอปอ่านให้อัตโนมัติ — ไม่ได้ยืนยันว่าเงินเข้าแล้ว</span>');
+  return { cls, html: L.join('<br>') };
+}
+function dmSlipRun(seq, d, docNo){
+  if (isColgate()) return;
+  const docs = [docNo, ...String(d.combined || '').split(/[,\s]+/)].filter(Boolean);
+  [['img1', 't1', 'd1'], ['img2', 't2', 'd2']].forEach(([im, t, dt]) => {
+    const box = document.getElementById('dmSlip_' + im), amt = parseNum(d[t]);
+    if (!box || !d[im] || !amt) return;
+    const key = d[im] + '|' + amt;
+    const show = r => { if (seq !== payInfoSeq) return; const x = dmSlipHtml(r, amt, d[dt], docs); box.className = 'pay-ocr ' + x.cls; box.innerHTML = '<b>สลิปโอน ' + im.slice(-1) + '</b><br>' + x.html; };
+    if (dmSlipCache.has(key)) return show(dmSlipCache.get(key));
+    box.className = 'pay-ocr'; box.textContent = '🔎 กำลังอ่านสลิป… (ครั้งแรกอาจช้าหน่อย)';
+    dmSlipQueue = dmSlipQueue.then(async () => {
+      if (seq !== payInfoSeq || !$('payInfoModal').classList.contains('show')) return;   // ปิดไปแล้ว/เปิดบิลอื่น — ไม่ต้องอ่าน
+      try { const r = dmSlipCache.get(key) || await dmSlipRead(d[im], amt); dmSlipCache.set(key, r); show(r); }
+      catch (e){ if (seq === payInfoSeq){ box.className = 'pay-ocr warn'; box.textContent = '⚠️ เปิดรูปมาอ่านไม่ได้ — ดูรูปเอง'; } }
+    });
+  });
+}
 async function openPayInfo(docNo){
   docNo = String(docNo || '').trim();
   if (!docNo) return;
@@ -7671,7 +7742,9 @@ async function openPayInfo(docNo){
     box.innerHTML = `<h4>🚚 คนขับบันทึกใน D-Man${rows.length > 1 ? ` <span style="font-weight:400;color:var(--muted);font-size:11px">(ส่ง ${rows.length} รอบ · แสดงรอบล่าสุด)</span>` : ''}</h4>`
       + parts.join('') + cnHtml + tail.join('')
       + (noteClean ? `<div class="pi-note">หมายเหตุ: ${escapeHtml(noteClean)}</div>` : '')
-      + (imgs ? `<div class="pi-imgs">${imgs}</div>` : '');
+      + (imgs ? `<div class="pi-imgs">${imgs}</div>` : '')
+      + '<div id="dmSlip_img1" class="pay-ocr"></div><div id="dmSlip_img2" class="pay-ocr"></div>';
+    dmSlipRun(seq, d, docNo);   // v6.92
   } catch (e){
     if (seq !== payInfoSeq) return;
     const box = $('piDman');
