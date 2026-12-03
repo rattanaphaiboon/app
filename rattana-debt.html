@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v6.90</title>
+<title>Rattana ยอดหนี้คงค้าง v6.91</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -997,7 +997,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v6.90</span>
+      <span class="app-ver">v6.91</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -5723,6 +5723,32 @@ async function slipOcrPrep(file){
   if (bmp.close) bmp.close();
   return c;
 }
+/* v6.91: อ่านรอบสอง เมื่อรอบแรกหายอด/วันที่ไม่เจอ — ขยายรูป ทำขาวดำเพิ่มความคม */
+async function slipOcrPrep2(file){
+  const bmp = await createImageBitmap(file);
+  const sc = Math.min(3, Math.max(1, 2200 / bmp.width), 4200 / bmp.height);
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  if (bmp.close) bmp.close();
+  const im = g.getImageData(0, 0, c.width, c.height), p = im.data;
+  for (let i = 0; i < p.length; i += 4){
+    let v = p[i] * 0.3 + p[i + 1] * 0.59 + p[i + 2] * 0.11;
+    v = v > 215 ? 255 : Math.max(0, (v - 40) * 1.2);   // ลบลายพื้นหลังจาง
+    p[i] = p[i + 1] = p[i + 2] = v;
+  }
+  g.putImageData(im, 0, 0);
+  return c;
+}
+/* เอกสารที่มีหลายวัน (ใบแจ้งการชำระเงิน) → ใช้ "วันที่มีผล" เท่านั้น อ่านบรรทัดนั้นไม่ออก = ไม่เดา */
+function slipOcrDate2(text){
+  const lines = String(text || '').split('\n').filter(l => l.trim());
+  const i = lines.findIndex(l => /มีผล|value ?date/i.test(l) && !/โอน/.test(l));
+  if (i >= 0) return slipOcrDate(lines[i]) || slipOcrDate(lines.slice(i, i + 2).join('\n'));
+  return /payment ?advice|ใบแจ.{0,2}งการช/i.test(text) ? null : slipOcrDate(text);
+}
 function slipOcrAmount(text){
   text = text.replace(/ํา/g, 'ำ');   // ตัวอ่านแยกสระอำเป็น ํ+า
   const KEY = /จำนวน|ยอดเงิน|ยอดโอน|amount|บาท|thb|฿/i;
@@ -5973,6 +5999,14 @@ function slipRefDate(ref, text){
   }
   return null;
 }
+/* v6.91: Bplus — อ่านวันที่ไม่ออก = เว้นว่าง บังคับเลือกเอง (เดิมใส่วันนี้ให้ → วันผิดหลุดเงียบๆ) */
+function slipDateClear(id, r){
+  if (isColgate() || r.dateTouched) return;
+  const di = $('payDate_' + id);
+  if (di) di.value = '';
+  r.payDate = '';
+  updatePayTotals();
+}
 async function slipOcrRun(id){
   const r = payRowData[id], box = $('payOcr_' + id);
   if (!r || !box) return;
@@ -5986,6 +6020,7 @@ async function slipOcrRun(id){
   const stale = () => !payRowData[id] || payRowData[id].ocrTok !== tok || (!quiet && payRowData[id].method !== 'โอน');
   box.className = 'pay-ocr';
   box.textContent = '🔎 กำลังอ่านสลิป' + (files.length > 1 ? ` ${files.length} ใบ` : '') + '… (ครั้งแรกอาจช้าหน่อย)';
+  if (!quiet) slipDateClear(id, r);   // v6.91: ไม่ใส่วันนี้ให้ก่อน รออ่านจากสลิป
   let sum = 0, miss = 0, date = null;
   const fk = slipFkStart(r, files);   // v6.89: ตรวจคิวอาร์คู่ขนาน
   fk.done.then(() => slipFkEval(id, fk));
@@ -5994,7 +6029,8 @@ async function slipOcrRun(id){
     for (const f of files){
       if (stale()) return;
       const { data } = await w.recognize(await slipOcrPrep(f));
-      const a = slipOcrAmount(data.text || '');
+      let a = slipOcrAmount(data.text || '');
+      if (a == null && !quiet){ if (stale()) return; const t2 = ((await w.recognize(await slipOcrPrep2(f))).data.text) || ''; a = slipOcrAmount(t2); if (!date) date = slipOcrDate2(t2); }   // v6.91
       if (a == null) miss++; else sum += a;
       if (!date) date = slipOcrDate(data.text || '');
       fk.ocr[files.indexOf(f)] = data.text || '';   // v6.89
@@ -6011,6 +6047,18 @@ async function slipOcrRun(id){
     await fk.done;
     if (stale()) return;
     for (let i = 0; i < files.length && !date; i++) if (!slipFkFuture(fk.ocr[i])) date = slipRefDate((fk.qr[i] || {}).ref, fk.ocr[i]);
+    if (!date && !quiet){   // v6.91
+      box.textContent = '🔎 อ่านวันที่อีกรอบ…';
+      try {
+        const w2 = await slipOcrWorker();
+        for (const f of files){
+          if (date || stale()) break;
+          const t2 = ((await w2.recognize(await slipOcrPrep2(f))).data.text) || '';
+          if (!slipFkFuture(t2)) date = slipOcrDate2(t2);
+        }
+      } catch (e) {}
+      if (stale()) return;
+    }
   }
   sum = Math.round(sum * 100) / 100;
   const parts = [];
@@ -6053,7 +6101,7 @@ async function slipOcrRun(id){
     }
   }
   if (dateTxt) parts.push(`📅 วันที่ในสลิป ${dateTxt}` + (r.dateTouched && r.payDate !== date ? ' <b>(ไม่ตรงกับวันที่ที่เลือก)</b>' : ''));
-  else parts.push('📅 อ่านวันที่ไม่ออก — ตรวจวันที่เอง');
+  else { slipDateClear(id, r); parts.push(isColgate() || r.dateTouched ? '📅 อ่านวันที่ไม่ออก — ตรวจวันที่เอง' : '📅 <b>อ่านวันที่ไม่ออก — เลือกวันที่เงินเข้าเองก่อนบันทึก</b>'); }
   parts.push('<span style="color:var(--muted)">แอปอ่านให้อัตโนมัติ — ตรวจอีกทีก่อนกดบันทึก</span>');
   box.className = 'pay-ocr ' + cls;
   box.innerHTML = parts.join('<br>');
