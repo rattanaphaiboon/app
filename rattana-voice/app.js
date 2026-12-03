@@ -5,7 +5,8 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const LS = { branch: 'rv-branch', voice: 'rv-voice' };
+  const LS = { voice: 'rv-voice' };
+  localStorage.removeItem('rv-branch'); // branches were removed from the app
 
   // ───────── icons (Lucide style) ─────────
   const P = {
@@ -50,7 +51,6 @@
     { page: 'history', label: 'ประวัติการสร้างเสียง', short: 'ประวัติ', icon: 'history' },
     { page: 'templates', label: 'แม่แบบประกาศโปรโมชั่น', short: 'แม่แบบ', icon: 'template' },
     { page: 'voices', label: 'จัดการเสียงผู้ประกาศ', icon: 'voices' },
-    { page: 'branches', label: 'จัดการสาขา', icon: 'store' },
     { page: 'settings', label: 'ตั้งค่าระบบ', icon: 'settings' },
   ];
 
@@ -59,7 +59,7 @@
     health: null, boot: null,
     form: { announcement_type: 'general', style: 'sales' },
     styleAuto: true, lastAi: '', undo: [],
-    pace: 'normal', volumeDb: 0, voiceId: null,
+    pace: 'normal', dynamics: 'lively', dynTouched: false, volumeDb: 0, voiceId: null,
     promotionId: null, scriptId: null, lastGen: null, template: null,
   };
 
@@ -139,7 +139,6 @@
   const typeLabel = (k) => S.boot?.types.find((t) => t.key === k)?.label || '';
   const styleLabel = (k) => S.boot?.styles.find((t) => t.key === k)?.label || '';
   const sampleBadge = (on) => (on ? ' <span class="rt-badge rt-badge-sample">ข้อมูลตัวอย่าง</span>' : '');
-  const branchLabel = (b) => `${b.name}${b.is_sample ? ' (ข้อมูลตัวอย่าง)' : ''}${b.active === false ? ' — ปิดใช้งาน' : ''}`;
 
   // ───────── navigation ─────────
   function renderNav() {
@@ -191,7 +190,7 @@
       <button class="rt-btn rt-btn-gold rt-btn-icon" data-play="${g.id}" aria-label="เล่น">${ico('play', 18)}</button>
       <div class="rv-grow">
         <span class="rt-cell-main">${esc(g.title || 'ประกาศ')}${g.saved ? ' <span class="rt-badge rt-badge-success">' + ico('check', 13) + 'ในคลัง</span>' : ''}${sampleBadge(g.is_sample)}</span>
-        <span class="rt-cell-sub">${esc(g.voice_name || '')}${g.branch_name ? ' · ' + esc(g.branch_name) : ''} · ${fmtDate(g.created_at)} · ${fmtDur(g.duration_sec)}</span>
+        <span class="rt-cell-sub">${esc(g.voice_name || '')} · ${fmtDate(g.created_at)} · ${fmtDur(g.duration_sec)}</span>
       </div>
       ${actions ? `<a class="rt-btn rt-btn-glass rt-btn-icon" href="${audioUrl(g.id, true)}" download aria-label="ดาวน์โหลด MP3">${ico('download', 18)}</a>
       <button class="rt-btn rt-btn-glass rt-btn-icon" data-more-gen="${g.id}" aria-label="ตัวเลือกเพิ่มเติม">⋯</button>` : ''}
@@ -289,20 +288,29 @@
     });
   }
 
-  function fillBranchSelect(sel, { all = false, value } = {}) {
-    const list = (S.boot?.branches || []).filter((b) => all || b.active !== false);
-    sel.innerHTML = (all ? '<option value="">ทุกสาขา</option>' : '<option value="">— ไม่ระบุสาขา —</option>')
-      + list.map((b) => `<option value="${b.id}">${esc(branchLabel(b))}</option>`).join('');
-    sel.value = value ?? '';
+  const DYN_HELP = {
+    flat: 'เสียงเรียบ สม่ำเสมอ เหมาะกับแจ้งข่าวหรือประกาศปิดร้าน',
+    natural: 'เสียงขึ้นลงพอดี เหมือนพนักงานคุยกับลูกค้า',
+    lively: 'เสียงขึ้นลงชัด มีรอยยิ้ม เหมาะกับโปรโมชั่นทั่วไป',
+    max: 'เสียงขึ้นลงสุด เว้นลุ้นก่อนบอกราคา เหมาะกับโปรแรง ควรฟังก่อนใช้',
+  };
+  function dynHelp() { $('#dynHelp').textContent = DYN_HELP[S.dynamics] || ''; }
+  /** Formal tone starts at "natural" unless staff picked a level themselves. */
+  function syncDynamics() {
+    if (S.dynTouched) return;
+    S.dynamics = S.form.style === 'formal' ? 'natural' : 'lively';
+    $$('#dynSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.key === S.dynamics)));
+    UI.segmented?.($('#dynSeg'));
+    dynHelp();
   }
 
   function initCreate() {
     const b = S.boot;
-    chipGroup($('#styleChips'), [{ key: 'auto', label: 'ให้ AI เลือก' }, ...b.styles], 'auto', (k) => { S.styleAuto = k === 'auto'; if (k !== 'auto') S.form.style = k; });
+    chipGroup($('#styleChips'), [{ key: 'auto', label: 'ให้ AI เลือก' }, ...b.styles], 'auto', (k) => { S.styleAuto = k === 'auto'; if (k !== 'auto') { S.form.style = k; syncDynamics(); } });
     segGroup($('#paceSeg'), b.paces, S.pace, (k) => { S.pace = k; });
+    segGroup($('#dynSeg'), b.dynamics || [], S.dynamics, (k) => { S.dynamics = k; S.dynTouched = true; dynHelp(); });
+    dynHelp();
     segGroup($('#volumeSeg'), b.volumes.map((v) => ({ key: String(v.db), label: v.label })), String(S.volumeDb), (k) => { S.volumeDb = Number(k); });
-    fillBranchSelect($('#f_branch'), { value: localStorage.getItem(LS.branch) || '' });
-    $('#f_branch').addEventListener('change', (e) => localStorage.setItem(LS.branch, e.target.value));
     renderVoiceGrid();
     $('#scriptText').maxLength = b.maxTtsChars || 2500;
     $$('[data-count-for]').forEach((c) => {
@@ -394,9 +402,6 @@
 
   function formData() {
     const d = { ...S.form, style: S.styleAuto ? 'auto' : S.form.style, brief: $('#f_brief').value.trim() };
-    d.branch_id = $('#f_branch').value;
-    const br = S.boot.branches.find((b) => b.id === d.branch_id);
-    d.branch_name = br && !br.is_sample ? br.name : '';
     d.pace = S.pace;
     d.gender = currentVoice()?.gender || 'female';
     return d;
@@ -431,7 +436,7 @@
       $('#scriptText').value = r.script;
       S.lastAi = r.script.trim();
       if (r.title && (!editing || !$('#scriptTitle').value.trim())) $('#scriptTitle').value = r.title;
-      if (S.styleAuto && r.style) S.form.style = r.style;
+      if (S.styleAuto && r.style) { S.form.style = r.style; syncDynamics(); }
       if (r.type) S.form.announcement_type = r.type;
       S.promotionId = r.promotionId; S.scriptId = r.scriptId;
       if (editing) $('#editText').value = '';
@@ -526,7 +531,7 @@
         method: 'POST',
         body: {
           text, voice_id: voice.id, style: S.form.style, pace: S.pace, speed: Number($('#speed').value), volume_db: S.volumeDb,
-          branch_id: $('#f_branch').value, promotion_id: S.promotionId, script_id: S.scriptId,
+          dynamics: S.dynamics, promotion_id: S.promotionId, script_id: S.scriptId,
           title: $('#scriptTitle').value.trim() || $('#f_brief').value.trim().split('\n')[0].slice(0, 40) || typeLabel(S.form.announcement_type),
         },
       });
@@ -617,7 +622,7 @@
     resetCreate();
     S.template = t;
     S.form.announcement_type = t.type; S.form.style = t.style;
-    S.styleAuto = false; setChip($('#styleChips'), t.style);
+    S.styleAuto = false; setChip($('#styleChips'), t.style); syncDynamics();
     setBrief(t.brief || '');
     const n = $('#templateNote');
     n.hidden = false;
@@ -629,25 +634,41 @@
       if (m) f.setSelectionRange(m.index, m.index + m[0].length);
     }, 200);
   }
-  async function pickTemplate(e) {
-    const v = await UI.menu(e.currentTarget, S.boot.templates.map((t) => ({ label: t.title, value: t.key })), { title: 'เลือกแม่แบบประกาศ' });
-    const t = S.boot.templates.find((x) => x.key === v);
-    if (t) applyTemplate(t);
+  const templateCards = () => S.boot.templates.map((t) => `
+      <button type="button" class="rt-card rt-pad-sm rt-lift rv-template" data-tpl="${t.key}">
+        <span class="rt-tile rt-tile-gold">${ico(t.icon, 22)}</span>
+        <span class="rv-grow"><span class="rt-cell-main">${esc(t.title)}</span><span class="rt-cell-sub">โทน${esc(styleLabel(t.style))}</span></span>
+      </button>`).join('');
+  /** Templates replace what is typed, so ask first when there is something to lose. */
+  async function chooseTemplate(key) {
+    const t = S.boot.templates.find((x) => x.key === key);
+    if (!t) return;
+    const typed = $('#f_brief').value.trim();
+    const own = typed && !S.boot.templates.some((x) => (x.brief || '').trim() === typed);
+    if ((own || $('#scriptText').value.trim()) && !await UI.confirm({ variant: 'gold', title: 'ใช้แม่แบบนี้?', message: 'ข้อความและสคริปต์ในหน้านี้จะถูกแทนที่', confirmText: 'ใช้แม่แบบ' })) return;
+    applyTemplate(t);
+  }
+  // A dialog, not a floating menu: stays put and scrolls inside, so the list is never cut off.
+  function pickTemplate() {
+    let picked = null;
+    UI.popup({
+      title: 'เลือกแม่แบบประกาศ', size: 'lg',
+      content: `<div class="rv-template-grid rv-template-pop">${templateCards()}</div>`,
+      onOpen: ({ el, close }) => el.addEventListener('click', (e) => { const b = e.target.closest('[data-tpl]'); if (b) { picked = b.dataset.tpl; close(); } }),
+      onClose: () => { if (picked) chooseTemplate(picked); },
+      actions: [{ label: 'ปิด', variant: 'glass', value: null }],
+    });
   }
   loaders.templates = () => {
-    $('#templateGrid').innerHTML = S.boot.templates.map((t) => `
-      <button class="rt-card rt-pad-sm rt-lift rv-template" data-tpl="${t.key}">
-        <span class="rt-tile rt-tile-gold">${ico(t.icon, 22)}</span>
-        <span class="rv-grow"><span class="rt-cell-main">${esc(t.title)}</span><span class="rt-cell-sub">${esc(typeLabel(t.type))} · โทน${esc(styleLabel(t.style))}</span></span>
-      </button>`).join('');
-    $('#templateGrid').onclick = (e) => { const b = e.target.closest('[data-tpl]'); if (b) applyTemplate(S.boot.templates.find((t) => t.key === b.dataset.tpl)); };
+    $('#templateGrid').innerHTML = templateCards();
+    $('#templateGrid').onclick = (e) => { const b = e.target.closest('[data-tpl]'); if (b) chooseTemplate(b.dataset.tpl); };
   };
 
   // ───────── 3. library / 4. history ─────────
   function filterRows(rows, q) {
     q = q.trim().toLowerCase();
     if (!q) return rows;
-    return rows.filter((g) => [g.title, g.script_text, g.voice_name, g.branch_name].some((s) => String(s || '').toLowerCase().includes(q)));
+    return rows.filter((g) => [g.title, g.script_text, g.voice_name].some((s) => String(s || '').toLowerCase().includes(q)));
   }
 
   let libRows = [];
@@ -659,7 +680,7 @@
     box.innerHTML = rows.map((g) => genRow(g)).join('');
     syncPlayButtons();
   }
-  loaders.library = () => UI.load($('#libList'), () => api(`/api/generations?saved=1&branch=${encodeURIComponent($('#libBranch').value)}`), {
+  loaders.library = () => UI.load($('#libList'), () => api('/api/generations?saved=1'), {
     skeleton: 'list', isEmpty: () => false,
     render: (rows, box) => { libRows = rows; setTimeout(renderLib); return ''; },
     error: { title: 'โหลดคลังเสียงไม่สำเร็จ' },
@@ -680,13 +701,13 @@
     }
     const th = (key, label, cls = '') => `<th class="rv-sort ${cls}" data-sort="${key}" aria-sort="${histSort.key === key ? (histSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}">${label}${histSort.key === key ? (histSort.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`;
     box.innerHTML = `<table class="rt-table"><thead><tr>
-        <th></th>${th('title', 'ไฟล์เสียง')}${th('voice_name', 'เสียง / สาขา')}${th('created_at', 'วันที่สร้าง')}<th>สถานะ</th><th class="rt-right"></th>
+        <th></th>${th('title', 'ไฟล์เสียง')}${th('voice_name', 'เสียง')}${th('created_at', 'วันที่สร้าง')}<th>สถานะ</th><th class="rt-right"></th>
       </tr></thead><tbody>${rows.map((g) => {
         genCache.set(g.id, g);
         return `<tr>
           <td><button class="rt-btn rt-btn-gold rt-btn-icon rt-btn-sm" data-play="${g.id}" aria-label="เล่น">${ico('play', 16)}</button></td>
           <td><span class="rt-cell-main">${esc(g.title)}${sampleBadge(g.is_sample)}</span><span class="rt-cell-sub rv-clip">${esc(g.script_text)}</span></td>
-          <td><span class="rt-cell-main">${esc(g.voice_name)}</span><span class="rt-cell-sub">${esc(g.branch_name || 'ไม่ระบุสาขา')}</span></td>
+          <td><span class="rt-cell-main">${esc(g.voice_name)}</span><span class="rt-cell-sub">${esc(styleLabel(g.style))}</span></td>
           <td><span class="rt-cell-main">${UI.formatDate(new Date(g.created_at), 'short')}</span><span class="rt-cell-sub">${UI.formatTime(new Date(g.created_at))} · ${fmtDur(g.duration_sec)}</span></td>
           <td>${g.saved ? `<span class="rt-badge rt-badge-success">${ico('check', 13)}ในคลัง</span>` : `<span class="rt-badge rt-badge-neutral">${ico('clock', 13)}ประวัติ</span>`}</td>
           <td class="rt-right rv-nowrap"><a class="rt-btn rt-btn-glass rt-btn-icon rt-btn-sm" href="${audioUrl(g.id, true)}" download aria-label="ดาวน์โหลด MP3">${ico('download', 16)}</a>
@@ -703,14 +724,14 @@
     else { histSort.key = k; histSort.dir = k === 'created_at' ? 'desc' : 'asc'; }
     renderHist();
   });
-  loaders.history = () => UI.load($('#histTable'), () => api(`/api/generations?limit=300&branch=${encodeURIComponent($('#histBranch').value)}`), {
+  loaders.history = () => UI.load($('#histTable'), () => api('/api/generations?limit=300'), {
     skeleton: 'table', isEmpty: () => false,
     render: (rows) => { histRows = rows; setTimeout(renderHist); return ''; },
     error: { title: 'โหลดประวัติไม่สำเร็จ' },
   });
 
   // ───────── 6. voices ─────────
-  async function reloadBoot() { S.boot = await api('/api/bootstrap'); renderVoiceGrid(); refreshBranchSelects(); }
+  async function reloadBoot() { S.boot = await api('/api/bootstrap'); renderVoiceGrid(); }
 
 
   const PROVIDER_LABEL = { gemini: 'Google Gemini (ฟรี)', azure: 'Microsoft Azure (ฟรี)', elevenlabs: 'ElevenLabs (เสียเงิน)' };
@@ -824,54 +845,6 @@
   }
 
 
-  // ───────── 7. branches ─────────
-  function refreshBranchSelects() {
-    fillBranchSelect($('#f_branch'), { value: $('#f_branch').value || localStorage.getItem(LS.branch) || '' });
-    fillBranchSelect($('#libBranch'), { all: true, value: $('#libBranch').value });
-    fillBranchSelect($('#histBranch'), { all: true, value: $('#histBranch').value });
-    fillBranchSelect($('#defBranch'), { value: localStorage.getItem(LS.branch) || '' });
-  }
-  loaders.branches = () => {
-    const list = S.boot.branches;
-    const box = $('#branchTable');
-    if (!list.length) return UI.state(box, 'empty', { title: 'ยังไม่มีสาขา', action: { label: 'เพิ่มสาขา', onClick: () => editBranch() } });
-    box.innerHTML = `<table class="rt-table"><thead><tr><th>สาขา</th><th>สถานะ</th><th class="rt-right"></th></tr></thead><tbody>${list.map((b) => `
-      <tr><td><span class="rt-cell-main">${esc(b.name)}${sampleBadge(b.is_sample)}</span><span class="rt-cell-sub">รหัส ${esc(b.code || '-')}</span></td>
-      <td>${b.active !== false ? `<span class="rt-badge rt-badge-success">${ico('check', 13)}เปิด</span>` : `<span class="rt-badge rt-badge-neutral">${ico('x', 13)}ปิด</span>`}</td>
-      <td class="rt-right rv-nowrap"><button class="rt-btn rt-btn-glass rt-btn-sm" data-edit-branch="${b.id}">${ico('edit', 16)}แก้ไข</button>
-      <button class="rt-btn rt-btn-danger-soft rt-btn-sm" data-del-branch="${b.id}">${ico('trash', 16)}ลบ</button></td></tr>`).join('')}</tbody></table>`;
-  };
-  $('#branchTable').addEventListener('click', async (e) => {
-    const ed = e.target.closest('[data-edit-branch]');
-    if (ed) return editBranch(S.boot.branches.find((b) => b.id === ed.dataset.editBranch));
-    const del = e.target.closest('[data-del-branch]');
-    if (!del) return;
-    const b = S.boot.branches.find((x) => x.id === del.dataset.delBranch);
-    if (!await UI.confirm({ variant: 'reject', title: `ลบสาขา “${b.name}”?`, message: 'ไฟล์เสียงของสาขานี้ยังอยู่ในประวัติ แต่จะไม่ผูกกับสาขาแล้ว', confirmText: 'ลบ' })) return;
-    try { await api(`/api/branches/${b.id}`, { method: 'DELETE' }); await reloadBoot(); loaders.branches(); UI.toast('ลบสาขาแล้ว'); } catch (err) { showError(err); }
-  });
-  $('#btnAddBranch').addEventListener('click', () => editBranch());
-  function editBranch(b = {}) {
-    UI.popup({
-      title: b.id ? 'แก้ไขสาขา' : 'เพิ่มสาขา', size: 'sm',
-      content: `<div class="rt-field"><label for="bf_name">ชื่อสาขา <span class="rt-req">*</span></label><input class="rt-input rv-full" id="bf_name" maxlength="120" value="${esc(b.is_sample ? '' : b.name || '')}" placeholder="เช่น สาขาแม่กลอง"></div>
-        <div class="rt-field"><label for="bf_code">รหัสสาขา</label><input class="rt-input rv-full" id="bf_code" maxlength="20" value="${esc(b.is_sample ? '' : b.code || '')}"></div>
-        <label class="rt-switch"><input type="checkbox" id="bf_active" ${b.active !== false ? 'checked' : ''}><span class="rt-switch-track"></span>เปิดใช้งาน</label>`,
-      actions: [
-        { label: 'ยกเลิก', variant: 'glass', value: null },
-        {
-          label: 'บันทึก', variant: 'gold',
-          onClick: async () => {
-            const body = { id: b.id, name: $('#bf_name').value.trim(), code: $('#bf_code').value.trim(), active: $('#bf_active').checked };
-            if (!body.name) { UI.toast('กรุณาใส่ชื่อสาขา', { type: 'warning' }); return false; }
-            try { await api('/api/branches', { method: 'POST', body }); await reloadBoot(); loaders.branches(); UI.toast('บันทึกสาขาแล้ว'); return true; }
-            catch (err) { UI.toast(err.message, { type: 'error' }); return false; }
-          },
-        },
-      ],
-    });
-  }
-
   // ───────── 8. settings ─────────
   loaders.settings = async () => {
     try { S.health = await api('/api/health'); } catch { /* keep last */ }
@@ -884,7 +857,7 @@
       ...(h.elevenlabs ? [row(true, 'ElevenLabs (สร้างเสียง เสียเงิน)', `พร้อมใช้งาน · โมเดล ${esc(h.elevenModel)}`)] : []),
       row(h.supabase, 'Supabase Database + Storage', h.supabase ? 'เชื่อมต่อแล้ว · ไฟล์เสียงเก็บใน Storage' : 'ยังไม่ได้ตั้งค่า · ตอนนี้เก็บไฟล์ในเครื่องเซิร์ฟเวอร์'),
       row(!h.mock, 'โหมดใช้งานจริง', h.mock ? 'เปิดโหมดทดลองอยู่ (MOCK_MODE=1) ผลลัพธ์เป็นข้อมูลตัวอย่าง' : 'ปิดโหมดทดลองแล้ว'),
-      row(h.adminProtected, 'ป้องกันเมนูผู้ดูแล', h.adminProtected ? 'ตั้งค่า ADMIN_CODE แล้ว' : 'ยังไม่ได้ตั้ง ADMIN_CODE ทุกคนแก้เสียงและสาขาได้'),
+      row(h.adminProtected, 'ป้องกันเมนูผู้ดูแล', h.adminProtected ? 'ตั้งค่า ADMIN_CODE แล้ว' : 'ยังไม่ได้ตั้ง ADMIN_CODE ทุกคนแก้เสียงผู้ประกาศได้'),
       row(h.requireAccessCode, 'รหัสเข้าใช้งานแอป', h.requireAccessCode ? 'ตั้งค่า APP_ACCESS_CODE แล้ว' : 'ไม่ได้ตั้ง APP_ACCESS_CODE ใครมีลิงก์ก็ใช้ได้'),
     ].join('');
     const dv = $('#defVoice');
@@ -895,15 +868,12 @@
   function renderAdminState() {
     $('#adminState').textContent = sessionStorage.getItem('rv-admin') ? 'ใส่รหัส Admin ในแท็บนี้แล้ว' : 'ยังไม่ได้ใส่รหัส Admin (ระบบจะถามเมื่อจำเป็น)';
   }
-  $('#defBranch').addEventListener('change', (e) => { localStorage.setItem(LS.branch, e.target.value); $('#f_branch').value = e.target.value; UI.toast('ตั้งสาขาเริ่มต้นแล้ว'); });
   $('#defVoice').addEventListener('change', (e) => { localStorage.setItem(LS.voice, e.target.value); S.voiceId = e.target.value; renderVoiceGrid(); UI.toast('ตั้งเสียงเริ่มต้นแล้ว'); });
-  $('#btnAdminLogin').addEventListener('click', async () => { if (await askAdminCode('ใส่รหัส Admin เพื่อจัดการเสียงผู้ประกาศและสาขา')) UI.toast('รหัส Admin ถูกต้อง'); renderAdminState(); });
+  $('#btnAdminLogin').addEventListener('click', async () => { if (await askAdminCode('ใส่รหัส Admin เพื่อจัดการเสียงผู้ประกาศและลบไฟล์')) UI.toast('รหัส Admin ถูกต้อง'); renderAdminState(); });
   $('#btnAdminLogout').addEventListener('click', () => { sessionStorage.removeItem('rv-admin'); renderAdminState(); UI.toast('ล้างรหัส Admin แล้ว', { type: 'info' }); });
   $('#libSearch').addEventListener('input', renderLib);
   $('#histSearch').addEventListener('input', renderHist);
   matchMedia('(max-width: 639px)').addEventListener('change', () => { if (histRows.length) renderHist(); });
-  $('#libBranch').addEventListener('change', loaders.library);
-  $('#histBranch').addEventListener('change', loaders.history);
 
   // ───────── boot ─────────
   // Any unexpected error before a page is shown is printed on screen (never a blank page),
@@ -934,7 +904,7 @@
       return;
     }
     // A bug in one page must never leave the whole app blank.
-    try { refreshBranchSelects(); initCreate(); } catch (e) {
+    try { initCreate(); } catch (e) {
       console.error('[initCreate]', e);
       UI.alert({ type: 'error', title: 'หน้าสร้างเสียงโหลดไม่สมบูรณ์', message: 'เมนูอื่นยังใช้ได้ กรุณาแจ้งผู้ดูแลระบบ' });
     }
