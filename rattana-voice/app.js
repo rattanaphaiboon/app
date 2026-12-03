@@ -96,6 +96,16 @@
     return data;
   }
 
+  async function apiUpload(path, blob) {
+    let res;
+    try { res = await fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'audio/mpeg', 'x-access-token': token() }, body: blob }); }
+    catch { throw new Error(UI.online() ? 'ส่งไฟล์ไปเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่' : 'ไม่มีอินเทอร์เน็ต กรุณาเชื่อมต่อแล้วลองใหม่'); }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && await askAccessCode()) return apiUpload(path, blob);
+    if (!res.ok) throw new Error(data.error || `เกิดข้อผิดพลาด (${res.status})`);
+    return data;
+  }
+
   function codePopup({ title, message, label, icon }) {
     return UI.popup({
       icon, title, message, size: 'sm',
@@ -167,7 +177,7 @@
   let playingId = null;
   function playToggle(gen, btn) {
     if (playingId === gen.id && !listPlayer.paused) { listPlayer.pause(); return; }
-    $('#rvAudio')?.pause();
+    $('#rvAudio')?.pause(); stopMix();
     listPlayer.src = audioUrl(gen.id);
     playingId = gen.id;
     listPlayer.play().catch((e) => UI.toast(`เล่นเสียงไม่ได้: ${e.message}`, { type: 'error' }));
@@ -208,6 +218,7 @@
     const v = await UI.menu(anchor, [
       { label: 'ดูข้อความประกาศ', value: 'text' },
       { label: 'ใช้ข้อความนี้สร้างเสียงใหม่', value: 'reuse' },
+      ...(g.model_id === 'mix' ? [] : [{ label: 'ใส่เพลงพื้นหลัง', value: 'music' }]),
       g.saved ? { label: 'นำออกจากคลังเสียง', value: 'unsave' } : { label: 'บันทึกเข้าคลังเสียง', value: 'save' },
       { label: 'เปลี่ยนชื่อไฟล์', value: 'rename' },
       '-',
@@ -215,6 +226,7 @@
     ], { align: 'end' });
     try {
       if (v === 'text') UI.popup({ title: g.title, content: `<p class="rv-script-view">${esc(g.script_text)}</p><p class="rt-help">${esc(g.voice_name)} · ${esc(styleLabel(g.style))} · ความเร็ว ${Number(g.speed || 1).toFixed(2)}× · ความดัง ${g.volume_db > 0 ? '+' : ''}${g.volume_db || 0} dB</p>`, actions: [{ label: 'ปิด', variant: 'glass' }] });
+      if (v === 'music') openMusic(g);
       if (v === 'reuse') { $('#scriptText').value = g.script_text; $('#scriptTitle').value = g.title; unlock(3); updateScriptMeta(); location.hash = '#create'; setTimeout(() => $('#step3').scrollIntoView({ behavior: 'smooth' }), 120); }
       if (v === 'save' || v === 'unsave') { await api(`/api/generations/${g.id}`, { method: 'PATCH', body: { saved: v === 'save' } }); UI.toast(v === 'save' ? 'บันทึกเข้าคลังเสียงแล้ว' : 'นำออกจากคลังเสียงแล้ว'); refreshCurrent(); }
       if (v === 'rename') {
@@ -371,7 +383,7 @@
     setBrief(''); $('#editText').value = ''; S.lastAi = ''; S.undo = []; $('#btnUndo').hidden = true;
     $('#scriptText').value = ''; $('#scriptTitle').value = ''; $('#scriptWarn').innerHTML = ''; $('#scriptSample').hidden = true;
     S.template = null; $('#templateNote').hidden = true;
-    S.promotionId = S.scriptId = S.lastGen = null;
+    stopMix(); S.promotionId = S.scriptId = S.lastGen = null;
     $('#resultBox').innerHTML = '<div class="rt-empty rv-empty-sm">ยังไม่มีไฟล์เสียง กดปุ่ม “สร้างเสียง” ในขั้นตอนที่ 3</div>';
     ['step2', 'step3', 'step4'].forEach((id) => $(`#${id}`).setAttribute('data-locked', ''));
     updateScriptMeta(); updateSteps();
@@ -514,6 +526,7 @@
     const voice = currentVoice();
     if (!voice) return UI.toast('กรุณาเลือกเสียงผู้ประกาศ', { type: 'warning' });
 
+    stopMix();
     UI.setLoading(btn, true);
     unlock(4);
     const t0 = Date.now();
@@ -557,7 +570,7 @@
       : check.ok
         ? `<p class="rv-quota"><span class="rt-badge rt-badge-success">${ico('check', 13)}ตรวจเสียงอัตโนมัติแล้ว: พูดตรงตามสคริปต์</span></p>`
         : `<p class="rv-heard-row"><button type="button" class="rt-btn rt-btn-glass rt-btn-sm" id="rvHeard">ดูว่าเสียงพูดอะไรจริง</button></p>`;
-    listPlayer.pause();
+    listPlayer.pause(); stopMix();
     $('#resultBox').innerHTML = `
       ${warning ? `<div class="rt-card rt-pad-sm rv-notice rv-notice-warn">${ico('alert', 18)}<span>${esc(warning)}</span></div>` : ''}
       ${checkHtml}
@@ -577,11 +590,13 @@
         <button class="rt-btn rt-btn-glass" id="rvRegen">${ico('refresh', 18)}สร้างเสียงใหม่</button>
         <button class="rt-btn rt-btn-glass" id="rvEdit">${ico('edit', 18)}แก้ไขข้อความ</button>
       </div>
-      <p class="rt-help">ไฟล์ MP3 ${(g.file_size / 1024).toFixed(0)} KB · ความยาว ${fmtDur(g.duration_sec)} · สร้างเมื่อ ${fmtDate(g.created_at)} · บันทึกในประวัติแล้ว</p>`;
+      <p class="rt-help">ไฟล์ MP3 ${(g.file_size / 1024).toFixed(0)} KB · ความยาว ${fmtDur(g.duration_sec)} · สร้างเมื่อ ${fmtDate(g.created_at)} · บันทึกในประวัติแล้ว</p>
+      <div class="rv-music" id="rvMusic"></div>`;
 
+    setupMusic(g);
     const a = $('#rvAudio'), play = $('#rvPlay'), seek = $('#rvSeek');
     const sync = () => { play.innerHTML = ico(a.paused ? 'play' : 'pause', 26); play.setAttribute('aria-label', a.paused ? 'เล่น' : 'หยุด'); };
-    play.onclick = () => { listPlayer.pause(); a.paused ? a.play().catch((e) => UI.toast(`เล่นเสียงไม่ได้: ${e.message}`, { type: 'error' })) : a.pause(); };
+    play.onclick = () => { listPlayer.pause(); stopMix(); a.paused ? a.play().catch((e) => UI.toast(`เล่นเสียงไม่ได้: ${e.message}`, { type: 'error' })) : a.pause(); };
     ['play', 'pause', 'ended'].forEach((ev) => a.addEventListener(ev, sync));
     a.addEventListener('loadedmetadata', () => { if (Number.isFinite(a.duration)) $('#rvDur').textContent = fmtDur(a.duration); });
     a.addEventListener('timeupdate', () => {
@@ -615,6 +630,171 @@
     });
     $('#rvRegen').onclick = () => { a.pause(); $('#step3').scrollIntoView({ behavior: 'smooth', block: 'start' }); UI.toast('ปรับเสียงหรือค่าต่าง ๆ แล้วกด “สร้างเสียง” อีกครั้ง', { type: 'info' }); };
     $('#rvEdit').onclick = () => { a.pause(); $('#step2').scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => $('#scriptText').focus(), 400); };
+  }
+
+  // ───────── background music (mixing happens in the browser, see mix.js) ─────────
+  const MIX_KEY = 'vfa-mix';
+  const MIX_DEF = { voice: 100, music: 40, duck: true, intro: 2, outro: 4, musicId: '' };
+  const mixOpt = (() => { try { return { ...MIX_DEF, ...JSON.parse(localStorage.getItem(MIX_KEY) || '{}') }; } catch { return { ...MIX_DEF }; } })();
+  for (const k of ['intro', 'outro']) if (![0, 2, 4, 6].includes(mixOpt[k])) mixOpt[k] = MIX_DEF[k];
+  const saveMixOpt = () => { try { localStorage.setItem(MIX_KEY, JSON.stringify(mixOpt)); } catch { /* private mode */ } };
+  let mixPlayer = null, mixTimer = null;
+  function stopMix() { clearInterval(mixTimer); const p = mixPlayer; mixPlayer = null; p?.stop(); }
+  window.addEventListener('hashchange', stopMix);
+
+  function openMusic(g) {
+    S.lastGen = g; unlock(4); renderResult(g);
+    location.hash = '#create';
+    setTimeout(() => $('#rvMusic')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 250);
+  }
+
+  function setupMusic(g) {
+    const box = $('#rvMusic');
+    if (g.model_id === 'mix') { box.innerHTML = ''; return; }
+    if (!window.VFAMix || !window.indexedDB || !window.OfflineAudioContext) { box.innerHTML = '<p class="rt-help">เบราว์เซอร์นี้ใส่เพลงพื้นหลังไม่ได้ ใช้ Chrome, Edge หรือ Safari รุ่นใหม่</p>'; return; }
+    const sec = (k) => [0, 2, 4, 6].map((n) => `<button type="button" data-${k}="${n}" aria-pressed="${mixOpt[k] === n}">${n ? `${n} วิ` : 'ไม่มี'}</button>`).join('');
+    box.innerHTML = `
+      <div class="rt-field rv-music-head">
+        <label class="rt-switch"><input type="checkbox" id="mxOn"><span class="rt-switch-track"></span>ใส่เพลงพื้นหลัง</label>
+      </div>
+      <div id="mxBody" hidden>
+        <div class="rt-field">
+          <label for="mxSong">เพลง</label>
+          <div class="rv-edit-row">
+            <select class="rt-select rv-full" id="mxSong"></select>
+            <label class="rt-btn rt-btn-gold rv-file">${ico('plus', 18)}เลือกเพลงจากเครื่อง<input type="file" id="mxFile" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg"></label>
+            <button type="button" class="rt-btn rt-btn-glass rt-btn-icon" id="mxDel" aria-label="ลบเพลงนี้ออกจากเครื่อง">${ico('trash', 18)}</button>
+          </div>
+          <span class="rt-help">เพลงเก็บในเครื่องนี้ ใช้ซ้ำได้ ไม่เกิน 25 MB ต่อเพลง · ใช้เฉพาะเพลงที่มีสิทธิ์เปิดในร้าน</span>
+        </div>
+        <div class="rv-form-grid">
+          <div class="rt-field"><label for="mxVoice">เสียงพูด <b id="mxVoiceOut"></b></label><input type="range" class="rv-range" id="mxVoice" min="0" max="150" step="5"></div>
+          <div class="rt-field"><label for="mxMusic">เพลง <b id="mxMusicOut"></b></label><input type="range" class="rv-range" id="mxMusic" min="0" max="150" step="5"></div>
+        </div>
+        <div class="rv-chips" role="group" aria-label="ระดับแบบเร็ว">
+          <button type="button" class="rt-btn rt-btn-glass rt-btn-sm" data-mxp="100,40,1">เสียงพูดเด่น</button>
+          <button type="button" class="rt-btn rt-btn-glass rt-btn-sm" data-mxp="100,100,0">ดังเท่ากัน</button>
+          <button type="button" class="rt-btn rt-btn-glass rt-btn-sm" data-mxp="60,120,0">เพลงเด่น</button>
+          <span class="rt-badge rt-badge-info" id="mxBal"></span>
+        </div>
+        <label class="rt-switch rv-gap"><input type="checkbox" id="mxDuck"><span class="rt-switch-track"></span>เบาเพลงอัตโนมัติตอนพูด</label>
+        <div class="rv-form-grid rv-gap">
+          <div class="rt-field"><span class="rt-field-label">เพลงนำก่อนพูด</span><div class="rt-seg rt-seg-block" id="mxIntro">${sec('intro')}</div></div>
+          <div class="rt-field"><span class="rt-field-label">เพลงต่อท้าย</span><div class="rt-seg rt-seg-block" id="mxOutro">${sec('outro')}</div></div>
+          <div class="rt-field rv-span2"><label for="mxStart">เริ่มเพลงที่ <b id="mxStartOut"></b></label><input type="range" class="rv-range" id="mxStart" min="0" max="0" step="1" value="0"></div>
+        </div>
+        <div class="rt-progress rv-gap"><span id="mxBar" style="width:0"></span></div>
+        <p class="rt-help" id="mxStatus">เลื่อนระดับระหว่างฟังได้เลย</p>
+        <div class="rv-result-actions">
+          <button type="button" class="rt-btn rt-btn-glass rt-btn-lg" id="mxPlay">${ico('play', 20)}ฟังพร้อมเพลง</button>
+          <button type="button" class="rt-btn rt-btn-gold rt-btn-lg" id="mxDown">${ico('download', 20)}ดาวน์โหลดแบบมีเพลง</button>
+          <button type="button" class="rt-btn rt-btn-approve rt-btn-lg" id="mxSave" data-rt-save>${ico('save', 20)}บันทึกแบบมีเพลงเข้าคลัง</button>
+        </div>
+      </div>`;
+    const el = (id) => $(`#${id}`, box);
+    let songs = [], voiceBuf = null, musicBuf = null, musicFor = '', start = 0, mixed = null, busy = false;
+    const changed = () => { mixed = null; if (el('mxSave')) el('mxSave').disabled = false; };
+    const opts = () => ({ voice: mixOpt.voice / 100, music: mixOpt.music / 100, duck: mixOpt.duck, intro: mixOpt.intro, outro: mixOpt.outro, start });
+    const status = (t) => { if (el('mxStatus')) el('mxStatus').textContent = t; };
+    const showPlay = () => { if (el('mxPlay')) el('mxPlay').innerHTML = mixPlayer ? `${ico('pause', 20)}หยุด` : `${ico('play', 20)}ฟังพร้อมเพลง`; };
+    const showStart = () => { el('mxStartOut').textContent = fmtDur(start); };
+    function showLevels() {
+      el('mxVoice').value = mixOpt.voice; el('mxMusic').value = mixOpt.music; el('mxDuck').checked = mixOpt.duck;
+      el('mxVoiceOut').textContent = `${mixOpt.voice}%`; el('mxMusicOut').textContent = `${mixOpt.music}%`;
+      el('mxBal').textContent = VFAMix.balance(mixOpt.voice / 100, mixOpt.music / 100, mixOpt.duck);
+      mixPlayer?.level(mixOpt.voice / 100, mixOpt.music / 100);
+    }
+    function showSongs() {
+      el('mxSong').innerHTML = songs.length ? songs.map((s) => `<option value="${s.id}">${esc(s.name)} (${fmtDur(s.seconds)})</option>`).join('') : '<option value="">ยังไม่มีเพลง กด “เลือกเพลงจากเครื่อง”</option>';
+      if (!songs.some((s) => s.id === mixOpt.musicId)) mixOpt.musicId = songs[0]?.id || '';
+      el('mxSong').value = mixOpt.musicId; el('mxDel').disabled = !songs.length;
+      const s = songs.find((x) => x.id === mixOpt.musicId);
+      el('mxStart').max = s ? Math.max(0, Math.floor(s.seconds) - 5) : 0;
+      start = 0; el('mxStart').value = 0; showStart(); saveMixOpt(); changed();
+    }
+    async function ready() {
+      const s = songs.find((x) => x.id === mixOpt.musicId);
+      if (!s) throw new Error('เลือกเพลงก่อน');
+      if (!voiceBuf) {
+        const r = await fetch(audioUrl(g.id));
+        if (!r.ok) throw new Error('โหลดไฟล์เสียงพูดไม่สำเร็จ');
+        voiceBuf = await VFAMix.decode(await r.arrayBuffer());
+      }
+      if (musicFor !== s.id) { musicBuf = await VFAMix.decode(s.data.slice(0)); musicFor = s.id; }
+    }
+    async function run(btn, fn) {
+      if (busy) return;
+      busy = true; UI.setLoading(btn, true);
+      try { await fn(); } catch (e) { showError(e, 'ผสมเพลงไม่สำเร็จ'); }
+      finally { busy = false; UI.setLoading(btn, false); }
+    }
+    async function makeMix() {
+      if (mixed) return mixed;
+      stopMix(); showPlay(); status('กำลังผสมเพลง…');
+      await ready();
+      const out = await VFAMix.render(voiceBuf, musicBuf, opts());
+      mixed = await VFAMix.encode(out, (p) => { const b = el('mxBar'); if (b) b.style.width = `${Math.round(p * 100)}%`; status(`กำลังทำไฟล์ MP3… ${Math.round(p * 100)}%`); });
+      if (el('mxBar')) el('mxBar').style.width = '100%';
+      status(`ไฟล์พร้อมแล้ว ${(mixed.size / 1024).toFixed(0)} KB · ${fmtDur(out.duration)}`);
+      return mixed;
+    }
+    el('mxOn').onchange = async (e) => {
+      el('mxBody').hidden = !e.target.checked;
+      if (!e.target.checked) { stopMix(); showPlay(); return; }
+      try { songs = await VFAMix.list(); } catch { songs = []; UI.toast('อ่านเพลงในเครื่องไม่ได้ (โหมดส่วนตัวของเบราว์เซอร์อาจปิดไว้)', { type: 'warning' }); }
+      showSongs(); showLevels();
+    };
+    el('mxFile').onchange = async (e) => {
+      const file = e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      stopMix(); showPlay(); status('กำลังเปิดเพลง…');
+      try { const s = await VFAMix.add(file); songs = await VFAMix.list(); mixOpt.musicId = s.id; showSongs(); status('เพิ่มเพลงแล้ว กด “ฟังพร้อมเพลง”'); }
+      catch (err) { status(''); showError(err, 'เพิ่มเพลงไม่สำเร็จ'); }
+    };
+    el('mxSong').onchange = (e) => { stopMix(); showPlay(); mixOpt.musicId = e.target.value; showSongs(); };
+    el('mxDel').onclick = async () => {
+      const s = songs.find((x) => x.id === mixOpt.musicId);
+      if (!s || !await UI.confirm({ variant: 'reject', title: `ลบ “${s.name}”?`, message: 'ลบออกจากเครื่องนี้ ไฟล์ที่ผสมไว้แล้วยังอยู่', confirmText: 'ลบ' })) return;
+      stopMix(); showPlay(); await VFAMix.remove(s.id); songs = await VFAMix.list(); showSongs();
+    };
+    for (const [id, k] of [['mxVoice', 'voice'], ['mxMusic', 'music']]) el(id).oninput = (e) => { mixOpt[k] = Number(e.target.value); saveMixOpt(); changed(); showLevels(); };
+    box.onclick = (e) => {
+      const p = e.target.closest('[data-mxp]'), t = e.target.closest('[data-intro],[data-outro]');
+      if (p) {
+        const [v, m, d] = p.dataset.mxp.split(',').map(Number);
+        if (mixOpt.duck !== Boolean(d)) { stopMix(); showPlay(); } // ducking is fixed once playback starts
+        Object.assign(mixOpt, { voice: v, music: m, duck: Boolean(d) });
+        saveMixOpt(); changed(); showLevels();
+      }
+      if (t) { const k = 'intro' in t.dataset ? 'intro' : 'outro'; mixOpt[k] = Number(t.dataset[k]); saveMixOpt(); changed(); stopMix(); showPlay(); }
+    };
+    el('mxDuck').onchange = (e) => { mixOpt.duck = e.target.checked; saveMixOpt(); changed(); stopMix(); showPlay(); showLevels(); };
+    el('mxStart').oninput = (e) => { start = Number(e.target.value); showStart(); changed(); stopMix(); showPlay(); };
+    el('mxPlay').onclick = () => {
+      if (mixPlayer) { stopMix(); showPlay(); return; }
+      listPlayer.pause(); $('#rvAudio')?.pause();
+      run(el('mxPlay'), async () => {
+        await ready();
+        if (!box.isConnected) return;
+        const me = mixPlayer = VFAMix.play(voiceBuf, musicBuf, opts(), () => { if (mixPlayer === me) mixPlayer = null; clearInterval(mixTimer); if (el('mxBar')) el('mxBar').style.width = '0'; showPlay(); });
+        mixTimer = setInterval(() => { const b = el('mxBar'); if (b && mixPlayer) { b.style.width = `${(me.position() / me.total) * 100}%`; status(`${fmtDur(me.position())} / ${fmtDur(me.total)} · เลื่อนระดับระหว่างฟังได้เลย`); } }, 200);
+      }).then(showPlay);
+    };
+    const title = () => `${($('#scriptTitle').value.trim() && S.lastGen === g ? $('#scriptTitle').value.trim() : g.title).slice(0, 70)} + เพลง`;
+    el('mxDown').onclick = () => run(el('mxDown'), async () => {
+      const blob = await makeMix(), url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = `Voice-For-Ads ${title().replace(/[\\/:*?"<>|]+/g, ' ')}.mp3`;
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    });
+    el('mxSave').onclick = () => { let savedNow = false; return run(el('mxSave'), async () => {
+      const blob = await makeMix();
+      if (blob.size > 8 * 1024 * 1024) throw new Error('ไฟล์ใหญ่เกิน 8 MB');
+      status('กำลังบันทึกเข้าคลัง…');
+      await apiUpload(`/api/generations/${g.id}/mix?title=${encodeURIComponent(title())}`, blob);
+      status('บันทึกเข้าคลังเสียงแล้ว');
+      savedNow = true;
+      UI.toast('บันทึกแบบมีเพลงเข้าคลังเสียงแล้ว', { action: { label: 'เปิดคลังเสียง', onClick: () => (location.hash = '#library') } });
+    }).then(() => { if (savedNow) el('mxSave').disabled = true; }); }; // same mix is saved once
   }
 
   // templates
