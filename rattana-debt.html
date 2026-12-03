@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v7.04</title>
+<title>Rattana ยอดหนี้คงค้าง v7.05</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -997,7 +997,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v7.04</span>
+      <span class="app-ver">v7.05</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -2268,7 +2268,7 @@ function enterApp(){
    ======================== */
 async function loadPaymentLog(){
   try {
-    const rows = await loadFromSheets(CONFIG.payLogSheetId, CONFIG.payLogSheetName);
+    const [rows] = await Promise.all([loadFromSheets(CONFIG.payLogSheetId, CONFIG.payLogSheetName), apLoad()]);   // v7.05
     pendingDocNos = new Set();
     partialDocNos = new Set();
     payDateByDocNo = new Map();
@@ -3406,9 +3406,9 @@ function renderTable(){
     const hasSlip   = pendingDocNos.has(r.docNo);
     const isPartial = partialDocNos.has(r.docNo);
     const isPending = hasSlip && !isPartial;   // partial = don't grey out
-    const ap0 = apDoc.get(r.docNo), ap = ap0 && ap0.s === 'no' && hasSlip ? null : ap0, apWait = !!ap && ap.s === 'wait', apNo = !!ap && ap.s === 'no';   // v6.87
+    const ap0 = apDoc.get(r.docNo), ap = ap0 && ap0.s === 'no' && hasSlip && !ap0.dm ? null : ap0, apWait = !!ap && ap.s === 'wait', apNo = !!ap && ap.s === 'no';   // v6.87
     const apBadge = !ap ? '' : `<span class="pay-info-link" onclick="event.stopPropagation();openPayInfo('${escapeAttr(r.docNo)}')">${apTag(ap)}</span>`
-      + (apNo && counts && r.amount > 0 && !crIsFinance() ? `<button type="button" class="ap-re" onclick="event.stopPropagation();showQRForBill(${idx})">📎 แนบสลิปใหม่</button>` : '');
+      + (apNo && (counts || ap.dm) && r.amount > 0 && !crIsFinance() ? `<button type="button" class="ap-re" onclick="event.stopPropagation();showQRForBill(${idx})">📎 แนบสลิปใหม่</button>` : '');
     const excludeBadge = reason === 'dman'
       ? `<span class="badge badge-dman pay-info-link" onclick="event.stopPropagation();openPayInfo('${escapeAttr(r.docNo)}')" title="กดดูว่าจ่ายมาแบบไหน · D-MAN: ${escapeAttr(r.dman)}">🚚 รอตัดบัญชี 🔍</span>`
       : reason === 'note'
@@ -3436,7 +3436,7 @@ function renderTable(){
       const tip = `${plan.reason || '-'}${plan.note ? ' · '+plan.note : ''}${plan.savedByName ? ' (โดย '+plan.savedByName+')' : ''}`;
       planBadge = `<span class="${cls}" title="${escapeAttr(tip)}">📅 ${dd}/${mm}</span>`;
     }
-    const rowStyle = (!counts || (isPending && !apWait)) ? 'opacity:.55' : '';
+    const rowStyle = ((!counts && !(ap && ap.dm)) || (isPending && !apWait && !(ap && ap.dm))) ? 'opacity:.55' : '';
     // QR disabled if: not countable OR pending (รอตรวจสอบ)
     const qrDisabled = !counts || isPending;
     const qrBtn = (r.amount > 0 && !qrDisabled)
@@ -6558,7 +6558,7 @@ async function initMatchTab(){
   }
   payLogBusy = true;
   try {
-    const rows = await loadFromSheets(CONFIG.payLogSheetId, CONFIG.payLogSheetName);
+    const [rows] = await Promise.all([loadFromSheets(CONFIG.payLogSheetId, CONFIG.payLogSheetName), apLoad()]);
     payLogAt = Date.now(); payLogDirty = false;
     if (bg && $('slipModal').classList.contains('show')){ payLogDirty = true; return; }   // กำลังเปิดสลิปอยู่ — อย่าเปลี่ยนลำดับใต้มือ ไว้รอบหน้า
 
@@ -8045,18 +8045,41 @@ function slipModalOpenFull(){
   if (imgRaw) window.open(imgRaw,'_blank');
 }
 
-/* v6.87: สลิปยอดไม่ตรง → บัญชีอนุมัติ (Bplus) · สถานะอยู่ใน Payment Log ช่อง "สถานะอนุมัติสลิป" (หลังบ้าน v1.17)
-   ชีทยังไม่มีช่องนี้ = ซ่อนทั้งหมด แอปทำงานเหมือนเดิม · ปุ่มกดขึ้นเฉพาะบัญชีและการเงิน และหลังบ้าน >= 1.17 */
-const AP_COL = 'สถานะอนุมัติสลิป';
-let apLastRows = [], apDoc = new Map(), apList = [], apDone = [], apView = 'wait', apEditKey = '', apOn = false;   // v6.88: apDone = ที่กดแล้ว (แก้ได้)
-const apLocal = new Map();   // ผลที่เพิ่งกด (ชีทอ่านกลับช้า) — ใช้จนกว่าชีทจะมีผล
+/* v7.05: สลิปรออนุมัติ บันทึกจริงในแท็บ "อนุมัติสลิป" ของชีท Payment Log (หลังบ้าน v1.17)
+   ยังไม่มีแท็บ = apOn false แอปทำงานแบบทดลองเหมือน 7.04 · ช่อง __START__ ว่าง = บันทึกผลอย่างเดียว ไม่ล็อกบิล */
+const AP_TAB = 'อนุมัติสลิป', AP_ST = { 'รออนุมัติ': 'wait', 'อนุมัติ': 'ok', 'ไม่อนุมัติ': 'no' };
+let apLastRows = [], apDoc = new Map(), apOn = false, apRec = new Map(), apCfg = { start: '', min: 0 }, apLoadAt = 0;
+const apFresh = new Map();   // ผลที่เพิ่งกด (ชีทอ่านกลับช้า)
+async function apLoad(){
+  if (isColgate()) return;
+  const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 10000);
+  const q = async tq => { const res = await fetch(`https://docs.google.com/spreadsheets/d/${CONFIG.payLogSheetId}/gviz/tq?sheet=${encodeURIComponent(AP_TAB)}&headers=1&tqx=out:csv&tq=${encodeURIComponent(tq)}`, { cache: 'no-store', signal: ctrl.signal }); if (!res.ok) throw new Error('HTTP ' + res.status); return res.text(); };
+  try {
+    if (!apOn){ if (!/^﻿?"?apKey"?/.test(await q('select A limit 1'))) return; }   // ไม่มีแท็บ gviz จะคืนแท็บแรกแทน — ดูหัวก่อน
+    const rows = parseCsv(await q('select *'));
+    if (!rows.length || rows[0].apKey === undefined) return;
+    const m = new Map(), cfg = { start: '', min: 0 };
+    rows.forEach(r => {
+      const k = String(r.apKey || '');
+      if (k === '__START__') cfg.start = String(r['เหตุผล'] || '').replace(/\D/g, '').slice(0, 8);
+      else if (k === '__MIN__') cfg.min = parseNum(r['เหตุผล']) || 0;
+      else if (k && AP_ST[r['สถานะ']]) m.set(k, { k, s: AP_ST[r['สถานะ']], docs: apSplit(r['เลขเอกสาร']), c: r['ชื่อลูกค้า'] || '', dt: String(r['วันที่เวลาสลิป'] || ''), a: parseNum(r['ยอดที่กรอก']), p: r['ยอดในสลิป'] ? parseNum(r['ยอดในสลิป']) : null, note: r['สาเหตุ'] || '', u: String(r['ลิงก์รูป'] || '').split(/\s+/).filter(Boolean), by: r['ผู้กด'] || '', at: r['เวลากด'] || '', why: r['เหตุผล'] || '', hist: String(r['ประวัติ'] || '').split('\n').filter(Boolean) });
+    });
+    if (cfg.start.length !== 8) cfg.start = '';
+    apFresh.forEach((v, k) => { const o = m.get(k); if (o && String(o.at) >= String(v.at) && (o.s !== 'wait' || v.s === 'wait')) apFresh.delete(k); else m.set(k, v); });
+    apRec = m; apCfg = cfg; apOn = true; apLoadAt = Date.now();
+    if (crIsFinance() && typeof crCheckBackend === 'function') crCheckBackend();
+  } catch (e){ console.warn('[apLoad]', e && e.message); }   // อ่านไม่ได้ = ใช้ของเดิม
+  finally { clearTimeout(t); }
+}
+function apSplit(s){ return String(s || '').split(',').map(x => x.trim()).filter(Boolean); }
+function apDt(r){ const m = String(r['วันที่'] || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); return m ? String(+m[3] > 2400 ? +m[3] - 543 : +m[3]) + m[2].padStart(2, '0') + m[1].padStart(2, '0') + String(r['เวลา'] || '').replace(/\D/g, '').padEnd(6, '0').slice(0, 6) : ''; }   // ต้องตรงกับ _slipSortKey ของแอปเซล
+function apLock(dt){ return apOn && !!apCfg.start && String(dt).slice(0, 8) >= apCfg.start; }
 function apDiff(r){ const m = slipMmOf(payRowSrc(r)).match(/ต่างรวม\s*([0-9,.]+)/); return m ? parseNum(m[1]) : 0; }
+function apBig(n){ return n >= Math.max(apCfg.min, 0.01); }
 function apInfo(r){   // null = ไม่อยู่ในระบบอนุมัติ · s: wait / ok / no
-  if (isColgate() || !r || r[AP_COL] === undefined || !(apDiff(r) > 0)) return null;
-  const t = String(r[AP_COL] || '').trim(), lc = apLocal.get(slipMmKey(r));
-  if (lc && !(String(r['เวลาอนุมัติสลิป'] || '') >= String(lc.at))) return lc;   // ชีทยังไม่ทันผลที่เพิ่งกด
-  if (t === 'อนุมัติ' || t === 'ไม่อนุมัติ') return { s: t === 'อนุมัติ' ? 'ok' : 'no', by: r['ผู้อนุมัติสลิป'] || '', at: r['เวลาอนุมัติสลิป'] || '', why: r['เหตุผลไม่อนุมัติสลิป'] || '' };
-  return { s: 'wait' };
+  if (isColgate() || !r || !apLock(apDt(r))) return null;
+  return apRec.get('s|' + slipMmKey(r)) || (apBig(apDiff(r)) ? { s: 'wait' } : null);
 }
 function apTag(x){
   if (!x) return '';
@@ -8070,107 +8093,63 @@ function apSeeAll(){
   return d === 'บัญชีและการเงิน' || d === 'ธุรการขาย' || currentUser.role > 5
     || (currentUser.role === 5 && String(currentUser.warehouse || '').trim().toUpperCase() === 'HQ');
 }
-function apDocsOf(r){ return String(r['เลขเอกสาร'] || r['เลขที่เอกสาร'] || '').split(',').map(s => s.trim()).filter(Boolean); }
+function apDocsOf(r){ return apSplit(r['เลขเอกสาร'] || r['เลขที่เอกสาร']); }
 function apIndex(rows){
   if (rows) apLastRows = rows;
-  apOn = !isColgate() && apLastRows.some(r => r[AP_COL] !== undefined);
-  apDoc = new Map(); apList = []; apDone = [];
-  if (isColgate()) return;
-  const own = new Set(allRows.map(r => r.docNo)), all = apSeeAll(), seen = new Map(), st = new Map();
-  apLastRows.forEach(r => {
-    const x = apOn ? apInfo(r) : (apDiff(r) > 0 && slipMmRecent(r) ? { s: 'wait' } : null), docs = apDocsOf(r);   // v6.94: ชีทยังไม่มีคอลัมน์ → โชว์รายการให้ดูก่อน (กดไม่ได้ ไม่ล็อก)
-    docs.forEach(d => { const a = st.get(d) || []; a.push(x); st.set(d, a); });
-    if (!x || !(all || docs.some(d => own.has(d)))) return;
-    const k = slipMmKey(r), img = String(r['ลิงก์รูป'] || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
-    const g = seen.get(k) || { k, r, x, amount: 0, imgs: [] };
-    g.amount += parseFloat(r['ยอด (บาท)'] || r['ยอด'] || 0) || 0; g.imgs.push(...img);
-    if (!seen.has(k)){ seen.set(k, g); (x.s === 'wait' ? apList : apDone).push(g); }
-  });
-  if (!apOn) return;   // v6.94: แค่โชว์ ไม่มีผลกับสถานะบิล
-  apDone.sort((a, b) => String(b.x.at).localeCompare(String(a.x.at)));
+  apDoc = new Map();
+  if (isColgate() || !apOn) return;
+  const st = new Map();
+  apLastRows.forEach(r => { const x = apInfo(r), dt = apDt(r); apDocsOf(r).forEach(d => { const a = st.get(d) || []; a.push({ x, dt }); st.set(d, a); }); });
   // ต่อบิล: มีใบรอ > มีใบใช้ได้ (ตรง/อนุมัติ) > ไม่อนุมัติทั้งหมด
   st.forEach((a, d) => {
-    const pick = s => [...a].reverse().find(x => x && x.s === s);
-    const v = pick('wait') || pick('ok') || (a.every(x => x && x.s === 'no') ? pick('no') : null);
+    const pick = s => ([...a].reverse().find(e => e.x && e.x.s === s) || {}).x;
+    const v = pick('wait') || pick('ok') || (a.every(e => e.x && e.x.s === 'no') ? pick('no') : null);
     if (v) apDoc.set(d, v);
+  });
+  // ดีแมน: รอ/ไม่อนุมัติ → เซลเจ้าของบิลแนบใหม่ · มีการจ่ายที่ใช้ได้หลังจากนั้น = จบ
+  apRec.forEach(x => {
+    if (!x.k.startsWith('d|') || x.s === 'ok' || !apLock(x.dt)) return;
+    x.docs.forEach(d => {
+      const a = st.get(d) || [];
+      if (a.some(e => e.dt > x.dt && (!e.x || e.x.s === 'ok'))) return;
+      if (!(apDoc.get(d) || {}).dm && (apDoc.get(d) || {}).s === 'wait') return;
+      apDoc.set(d, { ...x, dm: true });
+    });
   });
 }
 function apReady(){ return apOn && crIsFinance() && !!crBackendVer && !_verNewer('1.17', crBackendVer); }
-function apAct(k, p){
-  if (!apReady()) return apOn && crIsFinance() ? '<div class="ap-err">รอหลังบ้านเวอร์ชัน 1.17 จึงจะกดได้</div>' : '';
-  const q = escapeAttr(JSON.stringify(k));
-  return `<input id="${p}Why" class="ap-why" placeholder="เหตุผล (ต้องใส่ถ้าไม่อนุมัติ)"><div class="ap-err" id="${p}Err"></div>
-    <div class="ap-btns"><button type="button" class="y" onclick="apDecide(${q},true,'${p}',this)">✅ อนุมัติ</button><button type="button" class="n" onclick="apDecide(${q},false,'${p}',this)">❌ ไม่อนุมัติ</button></div>`;
-}
+function apReal(){ return apOn && !AP_TRY; }
 function apRender(){
-  const sub = $('subApBtn'), box = $('matchViewAp'), nb = $('apNoBadge');
+  const sub = $('subApBtn'), nb = $('apNoBadge');
   if (!sub) return;
-  if (AP_TRY || (!isColgate() && !apOn)){ nb.style.display = 'none'; return apTRender(); }   // v7.01: แอปจริงใช้รายการนี้ (ดูอย่างเดียว) จนกว่าหลังบ้านเปิดอนุมัติ
-  sub.style.display = isColgate() ? 'none' : '';   // v6.94
-  sub.innerHTML = '⏳ รออนุมัติ' + (apList.length ? `<b class="ap-n">${apList.length}</b>` : '');
-  const no = !apOn || crIsFinance() ? 0 : new Set(allRows.filter(r => (apDoc.get(r.docNo) || {}).s === 'no' && !pendingDocNos.has(r.docNo)).map(r => r.docNo)).size;
+  const no = isColgate() || !apReal() || crIsFinance() ? 0 : new Set(allRows.filter(r => { const x = apDoc.get(r.docNo); return x && x.s === 'no' && (x.dm || !pendingDocNos.has(r.docNo)); }).map(r => r.docNo)).size;
   nb.textContent = '❌' + no; nb.style.display = no ? '' : 'none';
-  if (apOn){ const b = $('slipMmTabBadge'); b.textContent = '⏳' + apList.length; b.title = 'สลิปยอดไม่ตรง รอบัญชีอนุมัติ'; b.style.display = apList.length ? '' : 'none'; }
-  const f = document.activeElement;
-  if (f && f.classList && f.classList.contains('ap-why') && box.contains(f)) return;   // กำลังพิมพ์เหตุผล อย่าวาดทับ
-  const fin = apOn && crIsFinance(); if (!fin) apView = 'wait';
-  const done = apView === 'done', list = done ? apDone.slice(0, 100) : apList;
-  const top = !apOn ? '<div class="ap-sub" style="padding:8px 10px;margin-bottom:8px;border-radius:8px;background:#fff1e0;color:#7a5200;font-weight:600">ยังไม่เปิดระบบอนุมัติ — ดูรายการยอดไม่ตรงสลิป 7 วันล่าสุดได้ แต่ยังกดไม่ได้ และยังไม่ล็อกบิล</div>' : !fin ? '' : `<div class="ap-sw"><button type="button" class="${done ? '' : 'on'}" onclick="apSetView('wait')">⏳ รอกด ${apList.length}</button><button type="button" class="${done ? 'on' : ''}" onclick="apSetView('done')">📝 กดแล้ว ${apDone.length}</button></div>`;
-  box.innerHTML = top + (!list.length ? `<div class="match-empty">${done ? 'ยังไม่มีรายการที่กดแล้ว' : apOn ? '✅ ไม่มีสลิปรออนุมัติ' : '✅ ไม่มีสลิปยอดไม่ตรง'}</div>` : list.map((g, i) => {
-    const r = g.r, sm = slipMmOf(payRowSrc(r)).replace(/\s*·\s*ต่างรวม.*$/, '');
-    return `<div class="ap-card"><div class="ap-imgs">${g.imgs.slice(0, 4).map(u => `<img src="${escapeAttr(driveImgUrl(u, 'w400'))}" alt="สลิป" loading="lazy" onclick="window.open('${escapeAttr(u)}','_blank')" onerror="slipImgBroken(this)">`).join('') || '🧾'}</div>
-      <div class="ap-m"><b>${escapeHtml(r['ชื่อลูกค้า'] || '-')}</b>
-      <div class="ap-sub">${escapeHtml(apDocsOf(r).join(', '))}<br>${escapeHtml([r['พนักงาน'], r['วันที่'], r['เวลา']].filter(Boolean).join(' · '))}</div>
-      <div class="ap-x"><span>ยอดรวมที่บันทึก</span><span>${fmtBaht(g.amount)}</span></div>
-      <div class="ap-sub">${escapeHtml(sm)}</div>
-      <div class="ap-x red"><span>ต่าง</span><span>${fmtBaht(apDiff(r))}</span></div>
-      ${done ? apDoneHtml(g, 'apD' + i) : fin ? apAct(g.k, 'apL' + i) : apOn ? apTag({ s: 'wait' }) : ''}</div></div>`;
-  }).join(''));
-}
-function apSetView(v){ apView = v; apEditKey = ''; apRender(); }
-function apDoneHtml(g, p){   // v6.88: บัญชีกดผิด → แก้ได้ (ต้องใส่เหตุผลที่แก้)
-  const q = escapeAttr(JSON.stringify(g.k)), x = g.x, to = x.s === 'ok' ? 'ไม่อนุมัติ' : 'อนุมัติ';
-  let h = `<div style="margin-top:6px">${apTag(x)}</div><div class="ap-sub">โดย ${escapeHtml(x.by || '-')} · ${escapeHtml(x.at || '')}</div>`;
-  if (!apReady()) return h;
-  if (apEditKey !== g.k) return h + `<button type="button" class="ap-edit" onclick="apEditKey=${q};apRender()">✏️ แก้ไขที่กดผิด</button>`;
-  return h + `<input id="${p}Why" class="ap-why" placeholder="${to === 'อนุมัติ' ? 'เหตุผลที่แก้ (ต้องใส่)' : 'เหตุผลที่ไม่อนุมัติ (เซลจะเห็น)'}"><div class="ap-err" id="${p}Err"></div>
-    <div class="ap-btns"><button type="button" class="c" onclick="apEditKey='';document.activeElement.blur();apRender()">ยกเลิก</button><button type="button" class="${to === 'อนุมัติ' ? 'y' : 'n'}" onclick="apDecide(${q},${to === 'อนุมัติ'},'${p}',this,true)">เปลี่ยนเป็น ${to}</button></div>`;
+  if (isColgate()){ sub.style.display = 'none'; return; }
+  apTRender();
 }
 function apModalBox(r){
   const old = document.getElementById('apModalBox'); if (old) old.remove();
   const x = apInfo(r); if (!x) return;
   if (x.s !== 'ok') $('slipPartialSection').style.display = 'none';   // รอ/ไม่อนุมัติ — ยังไม่ต้องตั้งยอดเต็ม
-  $('slipModalInfo').insertAdjacentHTML('afterend', `<div id="apModalBox" class="ap-box">${apTag(x)}${x.by ? `<div class="ap-sub">โดย ${escapeHtml(x.by)} · ${escapeHtml(x.at)}</div>` : ''}${x.s === 'wait' ? apAct(slipMmKey(r), 'apM') : ''}</div>`);
+  const k = 's|' + slipMmKey(r);
+  $('slipModalInfo').insertAdjacentHTML('afterend', `<div id="apModalBox" class="ap-box">${apTag(x)}${x.by ? `<div class="ap-sub">โดย ${escapeHtml(x.by)} · ${escapeHtml(x.at)}</div>` : ''}${x.s === 'wait' && crIsFinance() && apTMap.has(k) ? `<button type="button" class="ap-edit" onclick="closeSlipModal();apTPop(${escapeAttr(JSON.stringify(k))})">เปิดเพื่อกดอนุมัติ</button>` : ''}</div>`);
 }
-let apBusy = false;
-async function apDecide(k, ok, p, btn, edit){
-  if (apBusy) return;
-  const g = (edit ? apDone : apList).find(x => x.k === k); if (!g){ showToast('รายการนี้เปลี่ยนไปแล้ว — รีเฟรชดูใหม่', 'warning'); return; }
-  const why = ($(p + 'Why').value || '').trim(), r = g.r;
-  if ((!ok || edit) && !why){ $(p + 'Err').textContent = edit ? 'ใส่เหตุผลที่แก้ก่อน' : 'ใส่เหตุผลก่อนกดไม่อนุมัติ'; return; }
-  if (edit ? !confirm(`${r['ชื่อลูกค้า'] || ''}\nเปลี่ยนเป็น "${ok ? 'อนุมัติ' : 'ไม่อนุมัติ'}" ใช่ไหม?${ok ? '' : '\n\n⚠️ ถ้าเซลเปิดบิลใหม่ไปแล้ว บิลนั้นไม่ถูกยกเลิก — บัญชีต้องแจ้งเซลเอง'}`) : ok && !confirm(`${r['ชื่อลูกค้า'] || ''}\nยอดต่าง ${fmtBaht(apDiff(r))} บาท\nยืนยันอนุมัติ?`)) return;
-  const btns = btn.parentNode.querySelectorAll('button'); btns.forEach(b => b.disabled = true);
-  apBusy = true;
+function apPost(body){ return fetch(CONFIG.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, email: currentUser.email || '' }) }).then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); }); }
+function apItem(x){ return { key: x.k, kind: x.k.startsWith('d|') ? 'ดีแมน' : 'เซลล์', docs: x.docs.join(', '), custName: x.c || '', slipAt: x.dt || '', amount: x.a, slipAmount: x.p == null ? '' : x.p, cause: x.over ? 'บันทึกเกินยอดบิล ' + x.over : x.note || (x.g === 'y' ? 'อ่านสลิปไม่ออก' : ''), images: x.u.join(' ') }; }
+let apFlagBusy = false, apFlagNext = 0;
+async function apFlag(){   // บัญชีเปิดแอป → ใบ 🔴 ที่แอปเซลมองไม่เห็นเอง (ดีแมน/เกินยอดบิล) ลงแท็บเป็น "รออนุมัติ"
+  if (apFlagBusy || Date.now() < apFlagNext || !apReal() || !apReady()) return;
+  const L = apTList.filter(x => x.g === 'r' && !x.orphan && !apRec.has(x.k) && apLock(x.dt) && apBig(Math.max(x.diff || 0, x.over || 0)) && !(x.k.startsWith('s|') && x.mm)).slice(0, 50);
+  if (!L.length) return;
+  apFlagBusy = true;
   try {
-    const res = await fetch(CONFIG.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'slipApprove', decision: ok ? 'อนุมัติ' : 'ไม่อนุมัติ', reason: why, edit: !!edit, from: edit ? (g.x.s === 'ok' ? 'อนุมัติ' : 'ไม่อนุมัติ') : '', dateTh: r['วันที่'] || '', timeTh: r['เวลา'] || '',
-        custCode: r['รหัสลูกค้า'] || '', docNos: r['เลขเอกสาร'] || r['เลขที่เอกสาร'] || '', email: currentUser.email || '' }) });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const j = await res.json();
-    if (j && j.already){ showToast(j.error, 'warning'); apLocal.set(k, { s: j.status === 'อนุมัติ' ? 'ok' : 'no', why: '', by: '', at: '' }); }
-    else if (!j || !j.ok || !j.status) throw new Error((j && j.error) || 'หลังบ้านไม่ตอบผล');
-    else { apLocal.set(k, { s: ok ? 'ok' : 'no', why: ok ? '' : why, by: j.by || '', at: j.at || '' }); showToast(edit ? 'แก้แล้ว' : ok ? 'อนุมัติแล้ว' : 'บันทึกไม่อนุมัติแล้ว', 'success'); }
-    if (p === 'apM') closeSlipModal();
-    apEditKey = ''; apIndex();
-    apDocsOf(r).forEach(d => { const s = (apDoc.get(d) || {}).s; if (s === 'no') pendingDocNos.delete(d); else if (s) pendingDocNos.add(d); });
-    if (document.activeElement) document.activeElement.blur();
-    renderTable(); renderSlipList(); apRender();
-  } catch (e){
-    btns.forEach(b => b.disabled = false);
-    showToast('บันทึกไม่สำเร็จ: ' + e.message, 'error');
-  } finally { apBusy = false; }
+    const j = await apPost({ action: 'slipFlag', items: L.map(apItem) });
+    if (!j || !j.ok) throw new Error((j && j.error) || 'หลังบ้านไม่ตอบผล');
+    L.forEach(x => { const v = { k: x.k, s: 'wait', docs: x.docs, c: x.c, dt: x.dt, a: x.a, p: x.p, note: x.note, u: x.u, by: '', at: '', why: '', hist: [] }; apFresh.set(x.k, v); if (!apRec.has(x.k)) apRec.set(x.k, v); });
+    apIndex();
+  } catch (e){ console.warn('[apFlag]', e && e.message); apFlagNext = Date.now() + 300000; }
+  finally { apFlagBusy = false; }
 }
-
 /* v6.95: หน้าทดลองอนุมัติสลิป (Bplus) เปิดเฉพาะลิงก์ ?try=slip — ข้อมูลจริง แต่ปุ่มจำในเครื่องนี้เท่านั้น ไม่เขียนลงชีต ไม่ล็อกบิล
    รวม: เซล (ไม่ตรง/อ่านไม่ออก 7 วัน) + สลิปโอนดีแมน 2 วัน (แอปอ่านให้ตอนเปิดหน้านี้) */
 try { if (/[?&]try=slip(&|$)/.test(location.search)) sessionStorage.setItem("apTry", "1"); } catch (e){}   // ล็อกอินแล้วลิงก์หาย — จำไว้จนปิดแท็บ
@@ -8180,9 +8159,10 @@ const apTWhy = {}, apTFail = new Set();
 function apTGet(k){ try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e){ return {}; } }
 function apTPut(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch (e){} }
 let apTDone = apTGet('apTryDone'), apTRead = apTGet('apTryRead2');
-function apTBtn(){ return AP_TRY || crIsFinance(); }   // v7.02: แอปจริง บัญชีกดลองได้ (จำในเครื่อง)
-function apTDman(){   // สลิปโอนในดีแมน 2 วันล่าสุด (แถวล่าสุดต่อบิล)
-  const c = new Date(Date.now() - 86400000), z = n => String(n).padStart(2, '0'), min = `${c.getFullYear()}-${z(c.getMonth() + 1)}-${z(c.getDate())}`, out = [];
+function apTBtn(){ return apReal() ? apReady() : AP_TRY || crIsFinance(); }   // v7.02: แอปจริง บัญชีกดลองได้ (จำในเครื่อง)
+function apTP(k){ if (!apReal()) return apTDone[k]; const p = apRec.get(k); return p && p.s !== 'wait' ? p : undefined; }   // v7.05: ผลที่กดแล้ว (แท็บจริง หรือในเครื่องตอนทดลอง)
+function apTDman(){   // สลิปโอนในดีแมน 3 วันล่าสุด (แถวล่าสุดต่อบิล)
+  const c = new Date(Date.now() - 2 * 86400000), z = n => String(n).padStart(2, '0'), min = `${c.getFullYear()}-${z(c.getMonth() + 1)}-${z(c.getDate())}`, out = [];
   const own = new Set(allRows.map(r => r.docNo)), all = apSeeAll();
   payInfoCache.forEach((rows, doc) => {
     const d = rows[0]; if (!d || String(d.at || '') < min || !(all || own.has(doc))) return;
@@ -8210,28 +8190,37 @@ function apTBuild(){
     const src = payRowSrc(r), red = apDiff(r) > 0, yel = src.includes('❔อ่านสลิปไม่ได้');
     const m = String(r['วันที่'] || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (!m) return;
     const y = +m[3] > 2400 ? +m[3] - 543 : +m[3];
-    if (Date.now() - new Date(y, +m[2] - 1, +m[1]).getTime() > 7 * 86400000) return;
+    if (Date.now() - new Date(y, +m[2] - 1, +m[1]).getTime() > 7 * 86400000 && !(apReal() && (apInfo(r) || {}).s === 'wait')) return;
     const docs = apDocsOf(r); if (!(all || docs.some(d => own.has(d)))) return;
-    const k = slipMmKey(r), e = g.get(k) || { k: 's|' + k, g: '', who: '🧾 เซล', c: r['ชื่อลูกค้า'], b: docs.join(', '), w: [r['พนักงาน'], r['วันที่'], r['เวลา']].filter(Boolean).join(' · '), a: 0, docs, u: [], note: '', diff: 0 };
-    if (red){ e.g = 'r'; e.note = slipMmOf(src).replace(/\s*·\s*ต่างรวม.*$/, ''); e.diff = apDiff(r); } else if (yel && !e.g) e.g = 'y';
+    const k = slipMmKey(r), e = g.get(k) || { k: 's|' + k, g: '', who: '🧾 เซล', c: r['ชื่อลูกค้า'], b: docs.join(', '), w: [r['พนักงาน'], r['วันที่'], r['เวลา']].filter(Boolean).join(' · '), a: 0, docs, u: [], note: '', diff: 0, dt: apDt(r) };
+    if (red && !(apReal() && !apBig(apDiff(r)))){ e.g = 'r'; e.mm = true; e.note = slipMmOf(src).replace(/\s*·\s*ต่างรวม.*$/, ''); e.diff = apDiff(r); } else if (yel && !e.g) e.g = 'y';
     if (/โอน/.test(r['วิธีชำระ'] || '')) e.tr = true;
     e.a += parseFloat(r['ยอด (บาท)'] || r['ยอด'] || 0) || 0;
     e.u.push(...String(r['ลิงก์รูป'] || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean));
     if (!g.has(k)) g.set(k, e);
   });
-  g.forEach(e => { apTReread(e); const v = e.tr && e.docs.length ? apTBills(e).over : 0; if (v > 0){ e.g = 'r'; e.over = v; } if (e.g) L.push(e); });
+  g.forEach(e => { apTReread(e); const v = e.tr && e.docs.length ? apTBills(e).over : 0; if (v > 0 && !(apReal() && !apBig(v))){ e.g = 'r'; e.over = v; } if (e.g) L.push(e); });
   apTSale = L.filter(e => e.re).map(e => ({ k: e.k, u: e.u, amt: e.a }));
   let left = 0; const dm = apTDman();
   dm.forEach(x => {
     const o = apTRead[x.k], f = apTFail.has(x.k);
     if (!o && !f){ left++; return; }
     const bill = allRows.find(r => r.docNo === x.doc), red = !!o && !o.seen && o.read != null;
-    const e = ({ k: x.k, g: red ? 'r' : 'y', who: '🚚 ดีแมน', d: x.d, docs: [x.doc, ...String(x.d.combined || '').split(/[,\s]+/).filter(v => v && v !== x.doc)], c: bill ? bill.custName : '', b: x.doc + (x.d.combined ? ' + ' + x.d.combined : ''), w: [x.d.driver, piDate(x.d.at)].filter(Boolean).join(' · '), a: x.amt, u: [x.u], p: red ? o.read : null, diff: red ? Math.abs(o.read - x.amt) : 0, note: red ? 'ยอดในสลิปไม่ตรงกับที่คนขับกรอก (แอปอาจอ่านเพี้ยน ดูรูปก่อน)' : f ? 'เปิดรูปมาอ่านไม่ได้' : '' });
-    const v = apTBills(e).over; if (v > 0){ e.g = 'r'; e.over = v; }
+    const e = ({ k: x.k, g: red ? 'r' : 'y', who: '🚚 ดีแมน', d: x.d, dt: String(x.d.at || '').replace(/\D/g, '').padEnd(14, '0').slice(0, 14), docs: [x.doc, ...String(x.d.combined || '').split(/[,\s]+/).filter(v => v && v !== x.doc)], c: bill ? bill.custName : '', b: x.doc + (x.d.combined ? ' + ' + x.d.combined : ''), w: [x.d.driver, piDate(x.d.at)].filter(Boolean).join(' · '), a: x.amt, u: [x.u], p: red ? o.read : null, diff: red ? Math.abs(o.read - x.amt) : 0, note: red ? 'ยอดในสลิปไม่ตรงกับที่คนขับกรอก (แอปอาจอ่านเพี้ยน ดูรูปก่อน)' : f ? 'เปิดรูปมาอ่านไม่ได้' : '' });
+    let v = apTBills(e).over; if (apReal() && !apBig(v)) v = 0; if (v > 0){ e.g = 'r'; e.over = v; }
     if (o && o.seen && !(v > 0)) return;
+    if (apReal() && red && !(v > 0) && !apBig(e.diff)) return;
     if (f || (o && !o.seen && o.read == null)) e.blur = true;
     L.push(e);
   });
+  if (apReal()){   // ใบในแท็บที่เครื่องนี้ไม่เห็นเอง (เก่ากว่า/อ่านได้ผลต่าง) — ใบรอต้องกดได้เสมอ
+    const has = new Set(L.map(x => x.k)), old = new Date(Date.now() - 14 * 86400000), z = n => String(n).padStart(2, '0'), min = `${old.getFullYear()}${z(old.getMonth() + 1)}${z(old.getDate())}`;
+    L.forEach(x => { if ((apRec.get(x.k) || {}).s === 'wait') x.g = 'r'; });
+    apRec.forEach(p => {
+      if (has.has(p.k) || !(all || p.docs.some(d => own.has(d))) || (p.s !== 'wait' && String(p.at).replace(/\D/g, '') < min)) return;
+      L.push({ k: p.k, g: 'r', orphan: true, who: p.k.startsWith('d|') ? '🚚 ดีแมน' : '🧾 เซล', c: p.c, b: p.docs.join(', '), docs: p.docs, w: p.dt.replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d).*$/, '$3/$2/$1 $4:$5'), a: p.a, u: p.u, p: p.p, diff: p.p == null ? 0 : Math.abs(p.p - p.a), note: p.note, dt: p.dt });
+    });
+  }
   apTList = L; apTMap = new Map(L.map(x => [x.k, x]));
   return { n: dm.length, left };
 }
@@ -8292,7 +8281,7 @@ function apTBills(x){   // v6.98: ยอดบิล / จ่ายรวมบ�
   return { html, over: pend || miss.length || !parts.length || df < 0.01 ? 0 : df };
 }
 function apTBody(x, pre){
-  const p = apTDone[x.k], q = escapeAttr(JSON.stringify(x.k)), acc = apTBtn() && apTRole === 'a', id = (pre.endsWith('P') ? 'apP' : 'apT') + apTList.indexOf(x);
+  const p = apTP(x.k), q = escapeAttr(JSON.stringify(x.k)), acc = apTBtn() && apTRole === 'a', id = (pre.endsWith('P') ? 'apP' : 'apT') + apTList.indexOf(x);
   let act;
   const inp = ph => `<input id="${id}" class="ap-why" placeholder="${ph}" value="${escapeAttr(apTWhy[x.k] || '')}" oninput="apTWhy[${q}]=this.value"><div class="ap-err" id="${id}e"></div>`;
   if (p){
@@ -8300,7 +8289,7 @@ function apTBody(x, pre){
     if (acc) act += apTEd !== x.k ? `<button type="button" class="ap-edit" onclick="apTEdit(${q})">✏️ แก้ไขที่กดผิด</button>`
       : (p.s === 'ok' ? '<div class="ap-sub" style="color:#a12618;font-weight:700;margin-top:6px">⚠️ ถ้าเซลเปิดบิลใหม่ไปแล้ว บิลนั้นไม่ถูกยกเลิก บัญชีต้องแจ้งเซลเอง</div>' : '') + inp(p.s === 'ok' ? 'เหตุผลที่ไม่อนุมัติ (เซลจะเห็น)' : 'เหตุผลที่แก้ (ต้องใส่)')
         + `<div class="ap-btns"><button type="button" class="c" onclick="apTEdit('')">ยกเลิก</button><button type="button" class="${p.s === 'ok' ? 'n' : 'y'}" onclick="apTDo(${q},${p.s !== 'ok'},'${id}')">เปลี่ยนเป็น ${p.s === 'ok' ? 'ไม่อนุมัติ' : 'อนุมัติ'}</button></div>`;
-  } else act = !apTBtn() ? '' : !acc ? (x.g === 'r' ? apTag({ s: 'wait' }) : '<span class="ap-tag wait">🟡 รอบัญชีดูรูป (ไม่ล็อก)</span>')
+  } else act = !apTBtn() && !apReal() ? '' : !acc ? (x.g === 'r' ? apTag({ s: 'wait' }) : '<span class="ap-tag wait">🟡 รอบัญชีดูรูป (ไม่ล็อก)</span>')
     : inp('เหตุผล (ต้องใส่ถ้าไม่อนุมัติ)') + `<div class="ap-btns"><button type="button" class="y" onclick="apTDo(${q},true,'${id}')">✅ อนุมัติ</button><button type="button" class="n" onclick="apTDo(${q},false,'${id}')">❌ ไม่อนุมัติ</button></div>`;
   if (pre === 'actT' || pre === 'actP') return `<div style="flex:0 0 100%;min-width:0;box-sizing:border-box"><div style="max-width:460px;margin:0 auto;text-align:center">${act}</div></div>`;
   return `<b>${escapeHtml(x.c || x.b)}</b> <span class="ap-tag" style="background:#e8eef9;color:#12306b">${x.who}</span><div class="ap-sub">เลขที่บิล ${escapeHtml(x.b)}${(s => s ? '<br>เซลล์ ' + escapeHtml(s) : '')([...new Set(allRows.filter(r => x.docs.includes(r.docNo)).map(r => r.salesName).filter(Boolean))].join(', ') || x.staff || '')}<br>${x.d ? 'คนขับ' : 'ผู้บันทึก'} ${escapeHtml(x.w)}</div>
@@ -8325,25 +8314,46 @@ function apTPop(k){   // v6.97: จิ้มร้าน/รูป → ป๊อ
 }
 function apTPopClose(){ apTPopK = ''; const m = document.getElementById('apTPop'); if (m) m.remove(); apTRender(); }
 function apTRender(){
-  const box = $('matchViewAp'), st = apTBuild(), wait = g => apTList.filter(x => x.g === g && !apTDone[x.k]).length;
-  const r = wait('r'), y = wait('y'), done = apTList.filter(x => apTDone[x.k]), sub = $('subApBtn');
+  const box = $('matchViewAp'), st = apTBuild(), wait = g => apTList.filter(x => x.g === g && !apTP(x.k)).length;
+  const r = wait('r'), y = wait('y'), done = apTList.filter(x => apTP(x.k)), sub = $('subApBtn');
   sub.style.display = ''; sub.innerHTML = '⏳ รออนุมัติ' + (r + y ? `<b class="ap-n">${r + y}</b>` : '');
   if (AP_TRY || crIsFinance()){ const nb = $('slipMmTabBadge'); nb.textContent = '⏳' + (r + y); nb.title = 'สลิปรอบัญชีอนุมัติ/ดูรูป'; nb.style.display = r + y ? '' : 'none'; }
   const f = document.activeElement;
   if (f && f.classList && f.classList.contains('ap-why') && box.contains(f)) return;   // กำลังพิมพ์ อย่าวาดทับ
   const tab = (g, t) => `<button type="button" class="${apTG === g ? 'on' : ''}" onclick="apTG='${g}';apTEd='';apTRender()">${t}</button>`;
-  const list = apTG === 'd' ? done : apTList.filter(x => x.g === apTG && !apTDone[x.k]);
-  box.innerHTML = (!apTBtn() ? '<div class="ap-sub" style="padding:8px 10px;margin-bottom:8px;border-radius:8px;background:#fff1e0;color:#7a5200;font-weight:600">ดูรายการได้ แต่ยังกดอนุมัติไม่ได้ และยังไม่ล็อกบิล (รอเปิดระบบ)</div>' : `<div class="ap-sub" style="padding:8px 10px;margin-bottom:8px;border-radius:8px;background:#fff1e0;color:#7a5200;font-weight:600">🧪 ช่วงทดลอง · กดแล้วจำในเครื่องนี้อย่างเดียว เครื่องอื่นและเซลล์ไม่เห็น ยังไม่ล็อกบิล
+  const list = apTG === 'd' ? done : apTList.filter(x => x.g === apTG && !apTP(x.k));
+  box.innerHTML = (apReal() ? (crIsFinance() && !apReady() ? '<div class="ap-err">รอหลังบ้านเวอร์ชัน 1.17 จึงจะกดได้</div>' : '') + (apCfg.start ? '' : '<div class="ap-sub" style="padding:8px 10px;margin-bottom:8px;border-radius:8px;background:#fff1e0;color:#7a5200;font-weight:600">กดแล้วบันทึกจริง ทุกเครื่องเห็น แต่ยังไม่ล็อกบิล (ยังไม่ตั้งวันเริ่ม)</div>') : !apTBtn() ? '<div class="ap-sub" style="padding:8px 10px;margin-bottom:8px;border-radius:8px;background:#fff1e0;color:#7a5200;font-weight:600">ดูรายการได้ แต่ยังกดอนุมัติไม่ได้ และยังไม่ล็อกบิล (รอเปิดระบบ)</div>' : `<div class="ap-sub" style="padding:8px 10px;margin-bottom:8px;border-radius:8px;background:#fff1e0;color:#7a5200;font-weight:600">🧪 ช่วงทดลอง · กดแล้วจำในเครื่องนี้อย่างเดียว เครื่องอื่นและเซลล์ไม่เห็น ยังไม่ล็อกบิล
     <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${AP_TRY ? `<button type="button" class="ap-edit" style="margin:0" onclick="apTRole=apTRole==='a'?'s':'a';apTRender()">ดูแบบ: ${apTRole === 'a' ? 'บัญชี' : 'เซล'} (กดสลับ)</button>` : ""}${done.length ? '<button type="button" class="ap-edit" style="margin:0" onclick="apTDone={};apTPut(\'apTryDone\',{});apTRender()">ล้างที่ลองกด</button>' : ''}</div></div>`)
-    + `<div class="ap-sub" style="margin-bottom:8px">🚚 สลิปโอนดีแมน 2 วัน: อ่านแล้ว ${st.n - st.left} จาก ${st.n}${st.left ? ' 🔎 กำลังอ่าน… เปิดแอปค้างไว้' : ''}${apTSale.length ? '<br>🧾 กำลังอ่านสลิปเซลซ้ำอีก ' + apTSale.length + ' ใบ…' : ''}</div>
-    <div class="ap-sw" style="flex-wrap:wrap">${tab('r', '🔴 ไม่ตรง ' + r)}${tab('y', '🟡 อ่านไม่ออก ต้องดูรูป ' + y)}${apTBtn() ? tab('d', '📝 กดแล้ว ' + done.length) : ''}</div>`
+    + `<div class="ap-sub" style="margin-bottom:8px">🚚 สลิปโอนดีแมน 3 วัน: อ่านแล้ว ${st.n - st.left} จาก ${st.n}${st.left ? ' 🔎 กำลังอ่าน… เปิดแอปค้างไว้' : ''}${apTSale.length ? '<br>🧾 กำลังอ่านสลิปเซลซ้ำอีก ' + apTSale.length + ' ใบ…' : ''}</div>
+    <div class="ap-sw" style="flex-wrap:wrap">${tab('r', '🔴 ไม่ตรง ' + r)}${tab('y', '🟡 อ่านไม่ออก ต้องดูรูป ' + y)}${apTBtn() || apReal() ? tab('d', '📝 กดแล้ว ' + done.length) : ''}</div>`
     + (list.map(apTCard).join('') || '<div class="match-empty">✅ ไม่มีรายการ</div>');
   if (st.left || apTSale.length || (!payInfoCache.size && !apTTried)) setTimeout(apTLoop, 0);
+  apFlag();
 }
-setInterval(() => { if (currentUser && !document.hidden && !isColgate() && (AP_TRY || (!apOn && (crIsFinance() || currentMatchView === 'ap')))) apTRender(); }, 60000);   // สลิปใหม่/กลับมาเปิดจอ → อ่านต่อ อัปเดตป้าย
+setInterval(() => { if (currentUser && !document.hidden && !isColgate() && (AP_TRY || crIsFinance() || currentMatchView === 'ap')){ if (apReal() && Date.now() - apLoadAt > 180000) apLoad().then(() => { apIndex(); apRender(); }); else apTRender(); } }, 60000);   // สลิปใหม่/กลับมาเปิดจอ → อ่านต่อ อัปเดตป้าย
 function apTEdit(k){ apTEd = k; if (document.activeElement) document.activeElement.blur(); apTRender(); if (apTPopK) apTPop(apTPopK); }
+let apSending = false;
+async function apTSend(k, ok, id){   // v7.05: บันทึกจริง
+  if (apSending) return;
+  const x = apTMap.get(k), old = apTP(k), w = ($(id).value || '').trim(), err = $(id + 'e'), st = v => v === 'ok' ? 'อนุมัติ' : 'ไม่อนุมัติ'; if (!x) return;
+  if ((!ok || old) && !w){ err.textContent = old ? 'ใส่เหตุผลที่แก้ก่อน' : 'ใส่เหตุผลก่อนกดไม่อนุมัติ'; return; }
+  const btns = err.parentNode.querySelectorAll('.ap-btns button');
+  apSending = true; btns.forEach(b => b.disabled = true); err.textContent = '⏳ กำลังบันทึก…';
+  try {
+    const j = await apPost({ action: 'slipApprove', decision: st(ok ? 'ok' : 'no'), reason: w, edit: !!old, from: old ? st(old.s) : '', item: apItem(x) });
+    if (j && j.already){ showToast(j.error, 'warning'); await apLoad(); }
+    else if (!j || !j.ok || !j.status) throw new Error((j && j.error) || 'หลังบ้านไม่ตอบผล');
+    else { const v = { k, s: ok ? 'ok' : 'no', docs: x.docs, c: x.c, dt: x.dt, a: x.a, p: x.p == null ? null : x.p, note: x.note, u: x.u, by: j.by || '', at: j.at || '', why: ok ? '' : w, hist: j.hist ? String(j.hist).split('\n').filter(Boolean) : [] }; apFresh.set(k, v); apRec.set(k, v); showToast('บันทึกแล้ว ไปอยู่ใน 📝 กดแล้ว', 'success'); }
+    delete apTWhy[k]; apTEd = '';
+    if (document.activeElement) document.activeElement.blur();
+    apTPopClose(); apIndex(); loadPaymentLog();
+  } catch (e){ btns.forEach(b => b.disabled = false); err.textContent = 'บันทึกไม่สำเร็จ: ' + e.message; }
+  finally { apSending = false; }
+}
 function apTDo(k, ok, id){
+
   if (!apTBtn()) return;
+  if (apReal()) return apTSend(k, ok, id);
   const w = ($(id).value || '').trim(), old = apTDone[k], d = new Date(), at = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   if ((!ok || old) && !w){ $(id + 'e').textContent = old ? 'ใส่เหตุผลที่แก้ก่อน' : 'ใส่เหตุผลก่อนกดไม่อนุมัติ'; return; }
   const hist = old ? [...(old.hist || []), `แก้เมื่อ ${at} จาก ${old.s === 'ok' ? 'อนุมัติ' : 'ไม่อนุมัติ'} · ${w}`] : [];
