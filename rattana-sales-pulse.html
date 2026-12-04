@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana Sales Pulse v3.17</title>
+  <title>Rattana Sales Pulse v3.18</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
@@ -341,12 +341,13 @@ async function loadLive() {
     gq(C.report, 'Setting', 'select A,B'),
   ]);
   msg('Sales DATA BP: ยอดรายวัน · รายร้าน');
-  const [, daily, cust, curBuy, saleRoo] = await Promise.all([
+  const [, daily, cust, curBuy, saleRoo, effRaw] = await Promise.all([
     loadCustMap().catch(e => console.warn('Customer sheet', e)),
     gq(C.bp, 'BP', 'select A,E,sum(N),count(B) group by A,E', 1),
     gq(C.bp, 'BP', "select E,C,D,sum(N) where B starts with 'DC' or B starts with 'DS' or B starts with 'IS' group by E,C,D", 1),   // ยอดสุทธิต่อร้าน: DC + DS หัก IS (ไม่นับ DI)
     gq(C.bp, 'BP', "select E,C,A,sum(N) where B starts with 'DC' or B starts with 'DS' group by E,C,A", 1),
     gq(C.bp, 'BP', "select E,AF,count(B) where AF is not null group by E,AF", 1),   // ชื่อพนักงานขาย: คอลัมน์ Sale NO ROO (รวมรหัส ROO เข้ากับคนเดียวกัน)
+    gq(C.bp, 'BP', 'select E,C,sum(AD) group by E,C', 1).catch(() => [[]]),   // Effective Outlet: ยอด EXVat+CN*2 ต่อร้าน ทุกบิลในเดือน
   ]);
   const person = personMap(saleRoo);
   const curB = {}; curBuy.slice(1).forEach(([e, c, a]) => { const d = dayNum(a); if (d != null && c) (curB[e] ||= []).push([c, d]); });
@@ -386,7 +387,7 @@ async function loadLive() {
   const partialBU = new Set(Object.entries(buN).filter(([, [n, p]]) => p / n >= .5).map(([b]) => b));
   // partial = whole BU not in BP, or a rep with sales in Report but no rows at all in BP (single-rep gaps are left alone: Report and BP can differ a bit)
   for (const x of reps.values()) x.bpPartial = partialBU.has(x.bu) || (x.actual > 0 && !x.hasBP);
-  D = { saleNames, person, exclSet, custRaw: cust.slice(1), curBuy: curB, partialBU, tu, wd, left, done: Math.round(tu * wd), days, lastDay, reps: [...reps.values()].filter(r => r.target > 0 || r.actual > 0), at: new Date() };
+  D = { saleNames, person, exclSet, effRaw: effRaw.slice(1), custRaw: cust.slice(1), curBuy: curB, partialBU, tu, wd, left, done: Math.round(tu * wd), days, lastDay, reps: [...reps.values()].filter(r => r.target > 0 || r.actual > 0), at: new Date() };
   derive();
 }
 
@@ -465,6 +466,21 @@ const SEG = {
 };
 const SEG_ORDER = ['urgent','lost','drop','warn','star','loyal','fresh','rare'];
 let PR = null, CODEP = {};
+/* Effective Outlet: ร้านที่ยอด EXVat+CN*2 รวมทั้งเดือน (แยกตาม Customer_Code) ถึงขั้นต่ำตามตัวอักษรนำหน้ารหัสเซลล์ */
+const EFF_MIN = [[/^HSW/, 40000, 'ร้านส่ง'], [/^(PMW|GP|GM|TLW|RPB)/, 2500, 'ร้านปลีก']];
+const effMin = e => (EFF_MIN.find(([re]) => re.test(e)) || [])[1];
+function effOutlet(persons, route) {
+  const P = new Set(persons), shop = {};
+  D.effRaw.forEach(([e, c, v]) => { e = (e || '').trim(); c = (c || '').trim();
+    if (!e || !c || exclCode(e) || D.exclSet.has(e) || !P.has(D.person[e] || e)) return;
+    const min = effMin(e); if (!min) return;
+    if (route && !(routeOf(c) || '__none').split(/\s*,\s*/).includes(route)) return;
+    const x = shop[e + '|' + c] ||= { c, min, v: 0 }; x.v += num(v) || 0; });
+  const L = Object.values(shop), eff = new Set(L.filter(x => x.v >= x.min).map(x => x.c));
+  const near = new Set(L.filter(x => x.v < x.min && x.v >= x.min * .7 && !eff.has(x.c)).map(x => x.c));
+  const target = route ? 0 : D.reps.filter(r => P.has(D.person[r.bp] || r.bp) && effMin(r.bp)).reduce((a, r) => a + (r.effT || 0), 0);
+  return { n: eff.size, buyers: new Set(L.filter(x => x.v > 0).map(x => x.c)).size, near: near.size, target };
+}
 /* รหัสร้าน + ชื่อเซลล์: ถ้ารวมหลายรหัสแล้วมีเซลล์มากกว่า 1 คน ใส่ชื่อทุกคน */
 function codesLine(x) {
   const cp = CODEP[x.c] || {}, codes = GROUP[x.c] || [x.c];
@@ -599,10 +615,12 @@ function renderReport() {
     kpi('navy', 'ร้านที่เคยซื้อ (3 เดือน + เดือนนี้)', `${fmt(L.length)} ร้าน`, `ยอดปกติรวม ${fmtK(avgAll)}/เดือน`) +
     kpi('gold', 'เดือนนี้ถึงตอนนี้', fmtK(curAll), `${pct(avgAll ? curAll/avgAll : 0)} ของยอดปกติ · ควรถึง ${pct(TG)}`) +
     kpi('red', 'ร้านที่ต้องดึงกลับ', `${fmt(back.length)} ร้าน`, `เสี่ยงหาย ${by('risk').length} · ห่างหาย ${by('hiber').length} · หายไปแล้ว ${by('lost').length}`) +
-    kpi('green', 'ยอดที่ดึงกลับได้', fmtK(stake), `ถ้าดึงกลับได้ครึ่งหนึ่ง = +${fmtK(stake/2)}/เดือน`);
+    kpi('green', 'ยอดที่ดึงกลับได้', fmtK(stake), `ถ้าดึงกลับได้ครึ่งหนึ่ง = +${fmtK(stake/2)}/เดือน`) +
+    (E => kpi('gold', `Effective Outlet ${ymLabel(SP_CONFIG.current.ym)}`, `${fmt(E.n)} ร้าน`,
+      `${E.target ? `เป้า ${fmt(E.target)} ร้าน (${pct(E.n / E.target)}) · ` : ''}จากร้านที่ซื้อ ${fmt(E.buyers)} ร้าน · ใกล้ถึงเกณฑ์ (≥ 70%) อีก ${fmt(E.near)} ร้าน`))(effOutlet(st.sale ? [st.sale] : names, st.route));
   renderScore(L);
   $('#rsMoved').textContent = MV.length ? `ไม่นับ ${fmt(MV.length)} ร้านที่ย้ายไปออกบิลกับพนักงานคนอื่นแล้ว (ปกติรวม ${fmtK(sum(MV,'avg'))}/เดือน): ${MV.slice(0, 8).map(x => `${x.nm || x.c}${st.sale ? '' : ' (' + x.p.replace(/^คุณ\s*/, '') + ')'} → ${x.moved.replace(/^คุณ\s*/, '')}`).join(' · ')}${MV.length > 8 ? ' …' : ''}` : '';
-  $('#rpNote').textContent = `วิธีคิด · บิล ${RFM.months.map(m=>ymLabel(m.ym)).join(', ')} + เดือนนี้ถึง ${thDate(new Date(D.lastDay))} · คะแนน R: 5 = ซื้อตามรอบ (≤ 1 เท่าของรอบปกติ) · 4 = ≤ 1.5 เท่า · 3 = ≤ 3 เท่า · 2 = เกิน 3 เท่า · 1 = ไม่ซื้อเกิน 45 วัน (ร้านที่คิดรอบไม่ได้: ≤ 14 วัน = 4 · ≤ 30 วัน = 3 · อื่น ๆ = 2) · คะแนน F และ M: แบ่ง 20% เทียบกับร้านช่องทางเดียวกันทั้งบริษัท · R = กี่วันแล้วที่ไม่ซื้อ เทียบกับรอบซื้อปกติของร้านเอง (ต้องมีวันซื้อ ≥ ${SP_CONFIG.rfm.minBuys} วัน) · F = จำนวนวันที่ซื้อ · M = ยอดเฉลี่ยต่อเดือนของ 3 เดือนที่ปิดแล้ว (DC + DS หัก IS) · ${PR.useCust ? `เฉพาะร้านที่อยู่ในชีต Customer (รหัส บีพลัส + รหัสเดิม + One-Customer-ID) ไม่นับ ${fmt(PR.outside)} ร้าน·พนักงานที่ไม่อยู่ในชีต` : 'อ่านชีต Customer ไม่ได้ จึงแสดงทุกร้าน'} · รวมรหัส ROO เข้ากับพนักงานคนเดียวกันตามคอลัมน์ Sale NO ROO · ไม่นับ Nestle / Colgate`;
+  $('#rpNote').textContent = `วิธีคิด · บิล ${RFM.months.map(m=>ymLabel(m.ym)).join(', ')} + เดือนนี้ถึง ${thDate(new Date(D.lastDay))} · คะแนน R: 5 = ซื้อตามรอบ (≤ 1 เท่าของรอบปกติ) · 4 = ≤ 1.5 เท่า · 3 = ≤ 3 เท่า · 2 = เกิน 3 เท่า · 1 = ไม่ซื้อเกิน 45 วัน (ร้านที่คิดรอบไม่ได้: ≤ 14 วัน = 4 · ≤ 30 วัน = 3 · อื่น ๆ = 2) · คะแนน F และ M: แบ่ง 20% เทียบกับร้านช่องทางเดียวกันทั้งบริษัท · R = กี่วันแล้วที่ไม่ซื้อ เทียบกับรอบซื้อปกติของร้านเอง (ต้องมีวันซื้อ ≥ ${SP_CONFIG.rfm.minBuys} วัน) · F = จำนวนวันที่ซื้อ · M = ยอดเฉลี่ยต่อเดือนของ 3 เดือนที่ปิดแล้ว (DC + DS หัก IS) · ${PR.useCust ? `เฉพาะร้านที่อยู่ในชีต Customer (รหัส บีพลัส + รหัสเดิม + One-Customer-ID) ไม่นับ ${fmt(PR.outside)} ร้าน·พนักงานที่ไม่อยู่ในชีต` : 'อ่านชีต Customer ไม่ได้ จึงแสดงทุกร้าน'} · รวมรหัส ROO เข้ากับพนักงานคนเดียวกันตามคอลัมน์ Sale NO ROO · Effective Outlet = ร้านที่ยอด EXVat+CN*2 รวมทั้งเดือนถึงขั้นต่ำ: รหัสเซลล์ HSW ≥ 40,000 บาท · PMW, GP, GM, TLW, RPB ≥ 2,500 บาท (รหัสอื่นไม่นับ) · ไม่นับ Nestle / Colgate`;
 }
 
 /* ---------- filters ---------- */
@@ -653,7 +671,7 @@ $('#btnMenu').addEventListener('click', () => {   // sidebar เลื่อน�
     if (it.on) { b.setAttribute('aria-current', 'page'); b.style.fontWeight = '700'; b.style.background = 'var(--gold-soft)'; }
     b.addEventListener('click', () => { api?.close(); it.run(); }); wrap.appendChild(b);
   });
-  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.17 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
+  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.18 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
 });
 boot(false);
 setInterval(() => boot(false), 10 * 60 * 1000);   // อัปเดตเบื้องหลังทุก 10 นาที
