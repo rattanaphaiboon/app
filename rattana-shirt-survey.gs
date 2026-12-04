@@ -1,4 +1,4 @@
-// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.11
+// Rattana สำรวจไซซ์เสื้อพนักงาน ปี 2570 — หลังบ้าน (Google Apps Script) v1.12
 // หน้าเว็บ: https://rattanaphaiboon.github.io/app/rattana-shirt-survey.html
 //
 // ══════════════ วิธีติดตั้ง (ทำครั้งเดียว) ══════════════
@@ -16,7 +16,7 @@
 //    ③ แท็บ LINE_USERS — คนที่ลงทะเบียน LINE OA แล้ว: รูปโปรไฟล์ + ใช้แทนเมื่อไม่พบใน ①②
 //    ④ แท็บ ข้อมูลพนักงาน ในชีตนี้ — สำรองสุดท้าย
 
-var VERSION = '1.11';
+var VERSION = '1.12';
 var SHEET_ID = '1h13PV02z4r-r1uUtZ9DQCxnMIMkBPJwQpytY1Pm-oqY';
 var TAB = 'APP สำรวจพนักงาน 2027';
 var LOCAL_EMP_TAB = 'ข้อมูลพนักงาน';
@@ -233,16 +233,17 @@ function doPost(e) {
     if (new Date() > DEADLINE) return out_({ ok: false, error: 'ปิดรับแบบสำรวจแล้ว (หมดเขต 5 ธ.ค. 2569 15.30 น.)' });
     var id = clean_(d.id), size = clean_(d.size).toUpperCase();
     if (!id) return out_({ ok: false, error: 'กรุณากรอกรหัสพนักงาน' });
-    var chest = parseFloat(d.chest), other = size === 'อื่นๆ';   // อื่นๆ = อกใหญ่กว่าตาราง ต้องมีรอบอกจริง
-    if (!SIZES[size] && !other) return out_({ ok: false, error: 'ไซซ์ไม่ถูกต้อง' });
+    var chest = parseFloat(d.chest), other = size === 'อื่นๆ', no = size === 'ไม่รับเสื้อ';   // no = ไม่ประสงค์รับเสื้อ ต้องมีเหตุผล   // อื่นๆ = อกใหญ่กว่าตาราง ต้องมีรอบอกจริง
+    if (!SIZES[size] && !other && !no) return out_({ ok: false, error: 'ไซซ์ไม่ถูกต้อง' });
     if (other && !(chest >= 20 && chest <= 250)) return out_({ ok: false, error: 'เลือก อื่นๆ ต้องใส่รอบอกจริง (ซม.)' });
+    if (no && clean_(d.note).length < 3) return out_({ ok: false, error: 'กรุณาระบุเหตุผลที่ไม่ประสงค์รับเสื้อ' });
     var emp = findEmp_(id), m = d.manual || {};
     if (!emp && !clean_(m.name)) return out_({ ok: false, error: 'กรุณากรอกชื่อ-นามสกุล' });
     // 4/12: ไม่บังคับลง LINE แล้ว (user สั่ง) — คอลัมน์ LINE OA ยังบันทึกสถานะไว้ดู
     var row = emp
       ? [now_(), id, emp.name, emp.nick, emp.wh, emp.company, emp.dept, emp.pos, emp.startTxt, emp.tenure]
       : [now_(), id, clean_(m.name), clean_(m.nick), clean_(m.wh), '', '', '', '', ''];
-    row = row.concat([size, other ? '' : SIZES[size], clean_(d.chest), String(d.note || '').slice(0, 500),
+    row = row.concat([size, (other || no) ? '' : SIZES[size], clean_(d.chest), String(d.note || '').slice(0, 500),
       emp ? emp.src : 'ไม่พบ (กรอกเอง)', emp && emp.line ? emp.line : (d.lang === 'พม่า' ? 'ไม่ต้องใช้ (พม่า)' : 'ยังไม่ลงทะเบียน'), 1, d.lang === 'พม่า' ? 'พม่า' : 'ไทย']);
     lock.waitLock(20000);
     var sh = sheet_(), r = prevRow_(sh, id), updated = false;
