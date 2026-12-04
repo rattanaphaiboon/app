@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana Sales Pulse v2.6</title>
+  <title>Rattana Sales Pulse v2.7</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
@@ -227,6 +227,7 @@ const SP_CONFIG = {
     { ym: '2026-10', bp: '1xcNVE45R2f3Yz0nmXhs0rxQtoFLwcOR7TdhwtX9F6t4', report: '1qroy0V66QMBOxcoNQf97ISEfAJo_355XfxtJtFrGtlY' },
     { ym: '2026-11', bp: '1VajAlqMY79q52PoP65KIsp6zPEmswkflfOorBkTFwR0', report: '1JeVZ6trzBfbttoMpYx6T_DFCW0a_qRGp9_yFDY7JMBg' },
   ],
+  customer: { id: '1ijTvqCH_VEaTSfKfxd1yOAC_oo6BVFiEaav_KaaLTLE', sheet: 'Customer' },   // ใช้รวมรหัสร้าน: รหัส บีพลัส + รหัสเดิม + One-Customer-ID
   excludeBU: ['Nestle','Colgate'],
   rfm: { months: 3, warn: 1.5, urgent: 3, minBuys: 4, keyShare: .2, keyDay: 7, drop: .5 },   // RFM: ใช้บิล 3 เดือนที่ปิดแล้ว + เดือนนี้   // not tracked in this app
   effThreshold: { retail: 2500, wholesale: 40000 },   // Effective Outlet ตามหมายเหตุในแท็บ EFO
@@ -318,6 +319,23 @@ function updHistStatus() {
     : `ข้อมูลย้อนหลัง ${HIST.length} เดือน (จำไว้ในเครื่องนี้)` + (histState.err.length ? ` · อ่านไม่ครบ: ${histState.err.join(', ')}` : '');
 }
 
+/* ---------- one shop, many codes: รหัส บีพลัส (B) + รหัสเดิม (AG) + One-Customer-ID (AK) = ร้านเดียวกัน ---------- */
+let CANON = {}, GROUP = {};
+const canon = c => CANON[c] || c;
+const nameIn = (names, c) => names[c] || (GROUP[c] || []).map(k => names[k]).find(Boolean);
+async function loadCustMap() {
+  const C = SP_CONFIG.customer, rows = (await gq(C.id, C.sheet, 'select B,AG,AK', 1)).slice(1), P = {}, oneId = {};
+  const find = x => { P[x] ??= x; while (P[x] !== x) { P[x] = P[P[x]]; x = P[x]; } return x; };
+  rows.forEach(([b, ag, ak]) => { b = b.trim(); ag = ag.trim(); ak = ak.trim(); if (!b) return; find(b);
+    for (const o of [ag, ak]) if (o && o !== b) P[find(b)] = find(o);
+    if (ak) oneId[b] = ak; });
+  const groups = {}; Object.keys(P).forEach(c => (groups[find(c)] ||= []).push(c));
+  CANON = {}; GROUP = {};
+  Object.values(groups).forEach(g => { if (g.length < 2) return;
+    const key = g.map(c => oneId[c]).find(Boolean) || g.sort()[0];   // ใช้ One-Customer-ID เป็นรหัสหลักถ้ามี
+    g.sort(); g.forEach(c => CANON[c] = key); GROUP[key] = g; });
+}
+
 /* ---------- RFM: bills per shop per day (DC/DS) + returns (IS) of the last closed months ---------- */
 const dayNum = s => { const m = String(s).match(/(\d{4})-(\d+)-(\d+)/); return m ? Date.UTC(+m[1], m[2]-1, +m[3]) / 864e5 : null; };
 const median = a => { const s = [...a].sort((x,y)=>x-y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h-1] + s[h]) / 2; };
@@ -355,13 +373,13 @@ function shopStatus(r) {
   if (!RFM || !D.curBuy || r.bpPartial || !r.hasBP) return null;
   const P = SP_CONFIG.rfm, asof = dayNum(D.lastDay), TG = D.tu || 0, thr = SP_CONFIG.effThreshold[r.ch];
   const sh = new Map(), get = c => sh.get(c) || sh.set(c, { c, days: new Set(), mon: RFM.months.map(() => 0), curBuy: false }).get(c);
-  RFM.months.forEach((m, i) => m.buy.forEach(([e, c, d, v]) => { if (e !== r.bp) return; const x = get(c); x.days.add(d); x.mon[i] += v; }));
-  (D.curBuy[r.bp] || []).forEach(([c, d]) => { const x = get(c); x.days.add(d); x.curBuy = true; });
-  RFM.months.forEach((m, i) => m.ret.forEach(([e, c, v]) => { if (e === r.bp && sh.has(c)) sh.get(c).mon[i] += v; }));   // หัก IS หลังรวมบิลซื้อครบทุกเดือนแล้ว
+  RFM.months.forEach((m, i) => m.buy.forEach(([e, c, d, v]) => { if (e !== r.bp) return; const x = get(canon(c)); x.days.add(d); x.mon[i] += v; x.nm ||= m.names[c]; }));
+  (D.curBuy[r.bp] || []).forEach(([c, d]) => { const x = get(canon(c)); x.days.add(d); x.curBuy = true; });
+  RFM.months.forEach((m, i) => m.ret.forEach(([e, c, v]) => { c = canon(c); if (e === r.bp && sh.has(c)) sh.get(c).mon[i] += v; }));   // หัก IS หลังรวมบิลซื้อครบทุกเดือนแล้ว
   const lastStart = dayNum(RFM.months.at(-1).ym + '-01'), dom = new Date(D.lastDay).getDate();
   const list = [...sh.values()].map(x => {
     const ds = [...x.days].sort((a,b)=>a-b), n = ds.length, tot = x.mon.reduce((a,b)=>a+b,0);
-    x.name = r.custNow[x.c]?.n || RFM.months.reduce((nm, m) => m.names[x.c] || nm, '') || x.c;
+    x.name = r.custNow[x.c]?.n || x.nm || x.c;
     x.cur = r.custNow[x.c]?.v || 0; x.avg = tot / x.mon.length; x.R = asof - ds[n-1]; x.buys = n; x.tags = [];
     x.gap = n >= P.minBuys ? median(ds.slice(1).map((d,i)=>d-ds[i])) : null;
     x.isNew = ds[0] >= lastStart;
@@ -390,7 +408,8 @@ async function loadLive() {
     gq(C.report, 'Setting', 'select A,B'),
   ]);
   msg('Sales DATA BP: ยอดรายวัน · รายร้าน');
-  const [daily, cust, curBuy] = await Promise.all([
+  const [, daily, cust, curBuy] = await Promise.all([
+    loadCustMap().catch(e => console.warn('Customer sheet', e)),
     gq(C.bp, 'BP', 'select A,E,sum(N),count(B) group by A,E', 1),
     gq(C.bp, 'BP', "select E,C,D,sum(N) where B starts with 'DC' or B starts with 'DS' or B starts with 'IS' group by E,C,D", 1),   // ยอดสุทธิต่อร้าน: DC + DS หัก IS (ไม่นับ DI)
     gq(C.bp, 'BP', "select E,C,A,sum(N) where B starts with 'DC' or B starts with 'DS' group by E,C,A", 1),
@@ -415,7 +434,7 @@ async function loadLive() {
   const lastDay = days.at(-1);
   // customers this month
   const custNow = {};
-  cust.slice(1).forEach(([e, c, n, v]) => { (custNow[e] ||= {})[c] = { n, v: num(v) || 0 }; });
+  cust.slice(1).forEach(([e, c, n, v]) => { const o = (custNow[e] ||= {}), k = canon(c), x = o[k] ||= { n, v: 0 }; x.v += num(v) || 0; });
   for (const x of reps.values()) {
     x.daily = days.map(k => byRepDay[x.bp]?.[k]?.v || 0);
     x.yest = byRepDay[x.bp]?.[lastDay]?.v || 0; x.yestBills = byRepDay[x.bp]?.[lastDay]?.n || 0;
@@ -447,7 +466,7 @@ function derive() {
     r.needDay = D.left ? Math.max(0, (r.target - r.actual) / D.left) : 0;
     r.effPct = r.effT ? r.effA / r.effT : null;
     r.zeroPct = r.route ? (r.zero || 0) / r.route : null;
-    const prev = prevCust[r.bp] || {};
+    const prev = {}; Object.entries(prevCust[r.bp] || {}).forEach(([c, v]) => { const k = canon(c); prev[k] = (prev[k] || 0) + v; });
     r.lostList = Object.entries(prev).filter(([c, v]) => v > 0 && !(r.custNow[c] && r.custNow[c].v > 0)).sort((a,b) => b[1]-a[1]);
     r.prevCustN = Object.values(prev).filter(v => v > 0).length;
     r.rfm = shopStatus(r);
@@ -588,7 +607,7 @@ function renderReps() {
   const names = (D.prevM && D.prevM.custName && D.prevM.custName[r.bp]) || {};
   if (r.bpPartial) { $('#visitBody').innerHTML = `<tr><td colspan="3" class="sp-note">ยอดของเซลล์นี้ในแท็บ BP มีแค่ ${fmtB(r.bpSum)} จากยอดใน Report ${fmtB(r.actual)} จึงหาร้านที่หายจาก BP ไม่ได้</td></tr>`; return; }
   if (!D.prevM) { $('#visitBody').innerHTML = '<tr><td colspan="3" class="sp-note">กำลังดึงรายชื่อร้านของเดือนก่อนจากชีต BP…</td></tr>'; return; }
-  $('#visitBody').innerHTML = lost.length ? lost.slice(0, 40).map(([c, val]) => `<tr><td><div class="rt-cell-main">${esc(names[c] || c)}</div><div class="rt-cell-sub">${esc(c)}</div></td>
+  $('#visitBody').innerHTML = lost.length ? lost.slice(0, 40).map(([c, val]) => `<tr><td><div class="rt-cell-main">${esc(nameIn(names, c) || c)}</div><div class="rt-cell-sub">${esc(GROUP[c] ? GROUP[c].join(' + ') : c)}</div></td>
       <td class="rt-right rt-cell-main">${fmtB(val)}</td><td>${tip(val)}</td></tr>`).join('') + (lost.length>40?`<tr><td colspan="3" class="sp-note">… และอีก ${lost.length-40} ร้าน</td></tr>`:'')
     : `<tr><td colspan="3" class="sp-note">${r.hasBP?'ร้านเดือนก่อนซื้อครบแล้ว':'เซลล์นี้ไม่มียอดในชีต BP (เช่น Colgate / Nestle อยู่ไฟล์อื่น)'}</td></tr>`;
 }
@@ -611,7 +630,7 @@ function renderRfm(r) {
     b.textContent = (t ? RFM_TAG[t].t : 'ทั้งหมด') + (c != null ? ` (${c})` : ''); });
   const why = x => x.tags.map(t => t === 'urgent' || t === 'warn' ? `ไม่ซื้อ ${x.R} วัน · ปกติซื้อทุก ${Math.round(x.gap)} วัน` : t === 'drop' ? x.dropWhy : t === 'key' ? `ร้านหลัก · ยังไม่มีบิลเดือนนี้ (ล่าสุด ${x.R} วันก่อน)` : '').filter(Boolean);
   body.innerHTML = list.length ? list.slice(0, 80).map(x => `<tr>
-      <td><div class="rt-cell-main">${esc(x.name)}</div><div class="rt-cell-sub">${esc(x.c)}${x.key?' · ร้านหลัก':''}${x.isNew?' · ร้านใหม่':''}</div></td>
+      <td><div class="rt-cell-main">${esc(x.name)}</div><div class="rt-cell-sub">${esc(GROUP[x.c] ? GROUP[x.c].join(' + ') : x.c)}${x.key?' · ร้านหลัก':''}${x.isNew?' · ร้านใหม่':''}</div></td>
       <td>${x.tags.map(t=>`<span class="rt-badge rt-badge-${RFM_TAG[t].b}" style="margin:1px">${RFM_TAG[t].t}</span>`).join(' ')}</td>
       <td><div class="rt-cell-sub" style="white-space:normal">${[...new Set(why(x))].map(esc).join('<br>')}</div></td>
       <td class="rt-right rt-cell-main">${fmtB(x.avg)}</td>
@@ -753,7 +772,7 @@ $('#btnMenu').addEventListener('click', e => window.RattanaUI?.menu?.(e.currentT
   { label: 'ย้อนหลังรายเดือน', onClick: () => goTab('history') },
   '-',
   { label: document.documentElement.dataset.theme === 'dark' ? 'โหมดสว่าง' : 'โหมดมืด', onClick: () => window.RattanaUI?.toggleTheme?.() },
-  { label: 'Rattana Sales Pulse v2.6', disabled: true },
+  { label: 'Rattana Sales Pulse v2.7', disabled: true },
 ]));
 boot(false);
 setInterval(() => boot(false), 10 * 60 * 1000);   // อัปเดตเบื้องหลังทุก 10 นาที
