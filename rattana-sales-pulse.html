@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana Sales Pulse v3.22</title>
+  <title>Rattana Sales Pulse v3.23</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
@@ -570,6 +570,12 @@ let PR = null, CODEP = {};
 /* Effective Outlet: ร้านที่ยอด EXVat+CN*2 รวมทั้งเดือน (แยกตาม Customer_Code) ถึงขั้นต่ำตามตัวอักษรนำหน้ารหัสเซลล์ */
 const EFF_MIN = [[/^HSW/, 40000, 'ร้านส่ง'], [/^(PMW|GP|GM|TLW|RPB)/, 2500, 'ร้านปลีก']];
 const effMin = e => (EFF_MIN.find(([re]) => re.test(e)) || [])[1];
+let LASTE = null, LASTE_R = null;
+function lastEffCode() {   // พนักงาน|ร้าน → รหัสเซลล์ (ที่มีเกณฑ์ Effective) ที่ร้านซื้อล่าสุดใน 3 เดือน
+  if (LASTE_R === RFM && LASTE) return LASTE; const best = {}; LASTE = {}; LASTE_R = RFM;
+  (RFM?.months || []).forEach(m => m.buy.forEach(([e, c, d]) => { if (!effMin(e)) return; const k = (D.person[e] || e) + '|' + canon(c); if (!(best[k] >= d)) { best[k] = d; LASTE[k] = e; } }));
+  return LASTE;
+}
 function effOutlet(persons, route) {
   const P = new Set(persons), shop = {};
   D.effRaw.forEach(([e, c, v]) => { e = (e || '').trim(); c = (c || '').trim();
@@ -579,9 +585,15 @@ function effOutlet(persons, route) {
     const x = shop[e + '|' + c] ||= { c, e, p: D.person[e] || e, min, v: 0 }; x.v += num(v) || 0; });
   const L = Object.values(shop), eff = new Set(L.filter(x => x.v >= x.min).map(x => x.c));
   L.forEach(x => x.s = x.v >= x.min ? 'ok' : x.v >= x.min * .7 ? 'near' : x.v > 0 ? 'low' : 'neg');
+  /* ร้านในรูท (เคยซื้อกับเซลล์ใน 3 เดือน) ที่เดือนนี้ยังไม่มียอดขาย = ต่ำกว่า Effective · ขั้นต่ำตามรหัสเซลล์ที่ร้านซื้อล่าสุด */
+  let none = 0;
+  if (RFM) { const all = personRfm(), seen = new Set(L.map(x => canon(x.c))), lc = lastEffCode();
+    persons.forEach(pn => (all[pn] || []).forEach(x => { if (x.moved || seen.has(x.c) || !inRoute(x.c, route)) return;
+      const e = lc[pn + '|' + x.c], min = e && effMin(e); if (!min) return;
+      seen.add(x.c); none++; L.push({ c: x.c, e, p: pn, min, v: 0, s: 'low', none: true, n: x.nm }); })); }
   const near = new Set(L.filter(x => x.v < x.min && x.v >= x.min * .7 && !eff.has(x.c)).map(x => x.c));
   const target = route ? 0 : D.reps.filter(r => P.has(D.person[r.bp] || r.bp) && effMin(r.bp)).reduce((a, r) => a + (r.effT || 0), 0);
-  return { L, n: eff.size, buyers: new Set(L.filter(x => x.v > 0).map(x => x.c)).size, near: near.size, target };
+  return { L, none, n: eff.size, buyers: new Set(L.filter(x => x.v > 0).map(x => x.c)).size, near: near.size, target };
 }
 /* รหัสร้าน + ชื่อเซลล์: ถ้ารวมหลายรหัสแล้วมีเซลล์มากกว่า 1 คน ใส่ชื่อทุกคน */
 function codesLine(x) {
@@ -693,7 +705,7 @@ function renderScore(L) {
     : '<tr><td colspan="5" class="sp-note">ไม่มีร้านในกลุ่มนี้</td></tr>';
 }
 const sparkOf = x => { const mx = Math.max(1, ...x.mon); return `<div class="rp-spark">${x.mon.map((v,i)=>`<i class="${i===x.mon.length-1?'cur':''}" style="height:${Math.max(2, v/mx*30)}px"></i>`).join('')}</div>`; };
-const EFF_S = [['ok','ถึงเกณฑ์'],['near','ใกล้ถึง (≥ 70%)'],['low','ยังไม่ถึง'],['neg','ยอดติดลบ / คืนของ']];
+const EFF_S = [['ok','ถึงเกณฑ์'],['near','ใกล้ถึง (≥ 70%)'],['low','ยังไม่ถึง (รวมยังไม่ซื้อ)'],['neg','ยอดติดลบ / คืนของ']];
 function renderEff(E) {
   const box = $('#effBox'); box.hidden = !st.effOpen; if (!st.effOpen) return;
   const nm = {}; D.custRaw.forEach(([, c, n]) => { if (c && n) nm[c] ||= n; });
@@ -702,7 +714,7 @@ function renderEff(E) {
   $('#effCap').textContent = `${ymLabel(SP_CONFIG.current.ym)} ถึง ${thDate(new Date(D.lastDay))} · ${st.sale || 'ทุกพนักงานขาย'}${st.route ? ' · รูท' + (st.route === '__none' ? ' (ไม่มีรูท)' : st.route) : ''} · เกณฑ์: HSW ≥ 40,000 · PMW/GP/GM/TLW/RPB ≥ 2,500 บาท`;
   const list = E.L.filter(x => x.s === st.effS).sort((a, b) => st.effS === 'ok' ? b.v - a.v : (b.v / b.min) - (a.v / a.min));
   $('#effList').innerHTML = list.length ? list.slice(0, 300).map(x => `<tr>
-      <td><div class="rt-cell-main">${esc(nm[x.c] || x.c)}</div><div class="rt-cell-sub">${esc(x.c)} · ${esc(x.e)}${st.sale ? '' : ' · ' + esc(x.p)}</div></td>
+      <td><div class="rt-cell-main">${esc(nm[x.c] || x.n || x.c)}${x.none ? ' <span class="rt-badge rt-badge-danger">ยังไม่ซื้อเดือนนี้</span>' : ''}</div><div class="rt-cell-sub">${esc(x.c)} · ${esc(x.e)}${st.sale ? '' : ' · ' + esc(x.p)}</div></td>
       <td>${(r => r ? `<span class="rt-badge ${r === 'ปิด' ? 'rt-badge-danger' : 'rt-badge-neutral'}">${esc(r)}</span>` : '<span class="rt-cell-sub">-</span>')(routeOf(x.c))}</td>
       <td class="rt-right rt-cell-main">${fmtB(x.v)}</td><td class="rt-right">${fmtB(x.min)}</td>
       <td class="rt-right">${x.v >= x.min ? '<span class="rt-badge rt-badge-success">ถึงแล้ว</span>' : `<b>${fmtB(x.min - x.v)}</b>`}</td></tr>`).join('') + (list.length > 300 ? `<tr><td colspan="5" class="sp-note">… และอีก ${list.length - 300} ร้าน</td></tr>` : '')
@@ -776,7 +788,7 @@ function renderReport() {
     kpi('red', 'ร้านที่ต้องดึงกลับ', `${fmt(back.length)} ร้าน`, `เสี่ยงหาย ${by('risk').length} · ห่างหาย ${by('hiber').length} · หายไปแล้ว ${by('lost').length}`) +
     kpi('green', 'ยอดที่ดึงกลับได้', fmtK(stake), `ถ้าดึงกลับได้ครึ่งหนึ่ง = +${fmtK(stake/2)}/เดือน`) +
     kpi('gold', `Effective Outlet ${ymLabel(SP_CONFIG.current.ym)}`, `${fmt(EO.n)} ร้าน`,
-      `${EO.target ? `เป้า ${fmt(EO.target)} ร้าน (${pct(EO.n / EO.target)}) · ` : ''}จากร้านที่ซื้อ ${fmt(EO.buyers)} ร้าน · ใกล้ถึงเกณฑ์ (≥ 70%) อีก ${fmt(EO.near)} ร้าน · <b>กดดูรายชื่อร้าน ›</b>`).replace('class="rt-glass rt-kpi"', `class="rt-glass rt-kpi sp-eff" role="button" tabindex="0" aria-expanded="${st.effOpen}"`);
+      `${EO.target ? `เป้า ${fmt(EO.target)} ร้าน (${pct(EO.n / EO.target)}) · ` : ''}จากร้านที่ซื้อ ${fmt(EO.buyers)} ร้าน · ยังไม่ซื้อ ${fmt(EO.none)} ร้าน · ใกล้ถึงเกณฑ์ (≥ 70%) อีก ${fmt(EO.near)} ร้าน · <b>กดดูรายชื่อร้าน ›</b>`).replace('class="rt-glass rt-kpi"', `class="rt-glass rt-kpi sp-eff" role="button" tabindex="0" aria-expanded="${st.effOpen}"`);
   renderEff(EO);
   renderScore(L);
   $('#rsMoved').textContent = MV.length ? `ไม่นับ ${fmt(MV.length)} ร้านที่ย้ายไปออกบิลกับพนักงานคนอื่นแล้ว (ปกติรวม ${fmtK(sum(MV,'avg'))}/เดือน): ${MV.slice(0, 8).map(x => `${x.nm || x.c}${st.sale ? '' : ' (' + x.p.replace(/^คุณ\s*/, '') + ')'} → ${x.moved.replace(/^คุณ\s*/, '')}`).join(' · ')}${MV.length > 8 ? ' …' : ''}` : '';
@@ -1138,7 +1150,7 @@ $('#btnMenu').addEventListener('click', () => {   // sidebar เลื่อน�
     if (it.on) { b.setAttribute('aria-current', 'page'); b.style.fontWeight = '700'; b.style.background = 'var(--gold-soft)'; }
     b.addEventListener('click', () => { api?.close(); it.run(); }); wrap.appendChild(b);
   });
-  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.22 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
+  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.23 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
 });
 boot(false);
 setInterval(() => boot(false), 10 * 60 * 1000);   // อัปเดตเบื้องหลังทุก 10 นาที
