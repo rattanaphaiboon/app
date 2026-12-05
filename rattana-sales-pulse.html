@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana Sales Pulse v3.24</title>
+  <title>Rattana Sales Pulse v3.26</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
@@ -277,7 +277,7 @@ const exclCode = e => /^(19G|TH60S|NSN)/.test(e || '');   // รหัส Nestle
 const excluded = x => SP_CONFIG.excludeBU.includes((x.bu||'').trim()) || /^(19G|TH60S)/.test(x.code||'');
 let HIST = [];  // closed months, read from the sheets and remembered in this browser
 let D = null;   // live data of current month
-const CACHE_V = 'sp-hist-v1-';
+const CACHE_V = 'sp-hist-v2-';   // v2: ยอด EXVat+CN*2
 const histState = { loading: false, done: 0, total: SP_CONFIG.months.length, cur: '', err: [] };
 
 /* one closed month: targets from Report (RSP ปลีก / RSP ส่ง) + sales per rep per customer from Sales DATA BP (แท็บ BP) */
@@ -290,7 +290,7 @@ async function loadMonth(m, keepCust) {
     } catch (e) { out.err.push(sheet); }
   }
   const agg = {};
-  try { (await gq(m.bp, 'BP', 'select E,C,D,sum(N) group by E,C,D', 1)).slice(1).forEach(([e, c, n, v]) => {
+  try { (await gq(m.bp, 'BP', 'select E,C,D,sum(AD) group by E,C,D', 1)).slice(1).forEach(([e, c, n, v]) => {
       const a = agg[e] ||= { sales: 0, cust: {}, names: {} }; v = num(v) || 0; a.sales += v; a.cust[c] = (a.cust[c] || 0) + Math.round(v); a.names[c] = n; });
   } catch (e) { out.err.push('BP'); }
   for (const t of Object.values(tg)) {
@@ -358,11 +358,11 @@ const personMap = rows => { const o = {}; rows.slice(1).forEach(([e, p]) => { e 
 let RFM = null;   // { months: [ {ym, buy:[[rep,cust,day,baht]], ret:[[rep,cust,baht]], names:{cust:name}} ] } oldest → newest
 const rfmState = { loading: false, err: '' };
 async function loadRfmMonth(m) {
-  const key = 'rfm-v2-' + m.ym;
+  const key = 'rfm-v3-' + m.ym;   // v3: ยอด EXVat+CN*2
   const c = await idb('readonly', st => st.get(key)).catch(() => null); if (c) return c;
   const [buy, ret, per] = await Promise.all([
-    gq(m.bp, 'BP', "select E,C,D,A,sum(N) where B starts with 'DC' or B starts with 'DS' group by E,C,D,A", 1),
-    gq(m.bp, 'BP', "select E,C,sum(N) where B starts with 'IS' group by E,C", 1),
+    gq(m.bp, 'BP', "select E,C,D,A,sum(AD) where B starts with 'DC' or B starts with 'DS' group by E,C,D,A", 1),
+    gq(m.bp, 'BP', "select E,C,sum(AD) where not (B starts with 'DC' or B starts with 'DS') group by E,C", 1),   // บิลอื่นทั้งหมด (IS คืนของ = CN*2)
     gq(m.bp, 'BP', "select E,AF,count(B) where AF is not null group by E,AF", 1).catch(() => [[]]),   // รหัสเซลล์ → ชื่อพนักงาน (Sale NO ROO)
   ]);
   const out = { ym: m.ym, buy: [], ret: ret.slice(1).map(([e, c, v]) => [e, c, num(v) || 0]), names: {}, person: personMap(per) };
@@ -444,9 +444,9 @@ async function loadLive() {
   msg('Sales DATA BP: ยอดรายวัน · รายร้าน');
   const [, daily, cust, curBuy, saleRoo, effRaw] = await Promise.all([
     loadCustMap().catch(e => console.warn('Customer sheet', e)),
-    gq(C.bp, 'BP', 'select A,E,sum(N),count(B) group by A,E', 1),
-    gq(C.bp, 'BP', "select E,C,D,sum(N) where B starts with 'DC' or B starts with 'DS' or B starts with 'IS' group by E,C,D", 1),   // ยอดสุทธิต่อร้าน: DC + DS หัก IS (ไม่นับ DI)
-    gq(C.bp, 'BP', "select E,C,A,sum(N) where B starts with 'DC' or B starts with 'DS' group by E,C,A", 1),
+    gq(C.bp, 'BP', 'select A,E,sum(AD),count(B) group by A,E', 1),
+    gq(C.bp, 'BP', 'select E,C,D,sum(AD) group by E,C,D', 1),   // ยอดสุทธิต่อร้าน: EXVat+CN*2 ทุกบิล (แบบเดียวกับชีต Report)
+    gq(C.bp, 'BP', "select E,C,A,sum(AD) where B starts with 'DC' or B starts with 'DS' group by E,C,A", 1),
     gq(C.bp, 'BP', "select E,AF,count(B) where AF is not null group by E,AF", 1),   // ชื่อพนักงานขาย: คอลัมน์ Sale NO ROO (รวมรหัส ROO เข้ากับคนเดียวกัน)
     gq(C.bp, 'BP', 'select E,C,sum(AD) group by E,C', 1).catch(() => [[]]),   // Effective Outlet: ยอด EXVat+CN*2 ต่อร้าน ทุกบิลในเดือน
   ]);
@@ -792,7 +792,7 @@ function renderReport() {
   renderEff(EO);
   renderScore(L);
   $('#rsMoved').textContent = MV.length ? `ไม่นับ ${fmt(MV.length)} ร้านที่ย้ายไปออกบิลกับพนักงานคนอื่นแล้ว (ปกติรวม ${fmtK(sum(MV,'avg'))}/เดือน): ${MV.slice(0, 8).map(x => `${x.nm || x.c}${st.sale ? '' : ' (' + x.p.replace(/^คุณ\s*/, '') + ')'} → ${x.moved.replace(/^คุณ\s*/, '')}`).join(' · ')}${MV.length > 8 ? ' …' : ''}` : '';
-  $('#rpNote').textContent = `วิธีคิด · บิล ${RFM.months.map(m=>ymLabel(m.ym)).join(', ')} + เดือนนี้ถึง ${thDate(new Date(D.lastDay))} · คะแนน R: 5 = ซื้อตามรอบ (≤ 1 เท่าของรอบปกติ) · 4 = ≤ 1.5 เท่า · 3 = ≤ 3 เท่า · 2 = เกิน 3 เท่า · 1 = ไม่ซื้อเกิน 45 วัน (ร้านที่คิดรอบไม่ได้: ≤ 14 วัน = 4 · ≤ 30 วัน = 3 · อื่น ๆ = 2) · คะแนน F และ M: แบ่ง 20% เทียบกับร้านช่องทางเดียวกันทั้งบริษัท · R = กี่วันแล้วที่ไม่ซื้อ เทียบกับรอบซื้อปกติของร้านเอง (ต้องมีวันซื้อ ≥ ${SP_CONFIG.rfm.minBuys} วัน) · F = จำนวนวันที่ซื้อ · M = ยอดเฉลี่ยต่อเดือนของ 3 เดือนที่ปิดแล้ว (DC + DS หัก IS) · ${PR.useCust ? `เฉพาะร้านที่อยู่ในชีต Customer (รหัส บีพลัส + รหัสเดิม + One-Customer-ID) ไม่นับ ${fmt(PR.outside)} ร้าน·พนักงานที่ไม่อยู่ในชีต` : 'อ่านชีต Customer ไม่ได้ จึงแสดงทุกร้าน'} · รวมรหัส ROO เข้ากับพนักงานคนเดียวกันตามคอลัมน์ Sale NO ROO · Effective Outlet = ร้านที่ยอด EXVat+CN*2 รวมทั้งเดือนถึงขั้นต่ำ: รหัสเซลล์ HSW ≥ 40,000 บาท · PMW, GP, GM, TLW, RPB ≥ 2,500 บาท (รหัสอื่นไม่นับ) · ไม่นับ Nestle / Colgate`;
+  $('#rpNote').textContent = `วิธีคิด · บิล ${RFM.months.map(m=>ymLabel(m.ym)).join(', ')} + เดือนนี้ถึง ${thDate(new Date(D.lastDay))} · คะแนน R: 5 = ซื้อตามรอบ (≤ 1 เท่าของรอบปกติ) · 4 = ≤ 1.5 เท่า · 3 = ≤ 3 เท่า · 2 = เกิน 3 เท่า · 1 = ไม่ซื้อเกิน 45 วัน (ร้านที่คิดรอบไม่ได้: ≤ 14 วัน = 4 · ≤ 30 วัน = 3 · อื่น ๆ = 2) · คะแนน F และ M: แบ่ง 20% เทียบกับร้านช่องทางเดียวกันทั้งบริษัท · R = กี่วันแล้วที่ไม่ซื้อ เทียบกับรอบซื้อปกติของร้านเอง (ต้องมีวันซื้อ ≥ ${SP_CONFIG.rfm.minBuys} วัน) · F = จำนวนวันที่ซื้อ · M = ยอดเฉลี่ยต่อเดือนของ 3 เดือนที่ปิดแล้ว · ยอดทุกจุดใช้ EXVat+CN*2 (บิลคืนของหัก 2 เท่า แบบเดียวกับชีต Report) · ${PR.useCust ? `เฉพาะร้านที่อยู่ในชีต Customer (รหัส บีพลัส + รหัสเดิม + One-Customer-ID) ไม่นับ ${fmt(PR.outside)} ร้าน·พนักงานที่ไม่อยู่ในชีต` : 'อ่านชีต Customer ไม่ได้ จึงแสดงทุกร้าน'} · รวมรหัส ROO เข้ากับพนักงานคนเดียวกันตามคอลัมน์ Sale NO ROO · Effective Outlet = ร้านที่ยอด EXVat+CN*2 รวมทั้งเดือนถึงขั้นต่ำ: รหัสเซลล์ HSW ≥ 40,000 บาท · PMW, GP, GM, TLW, RPB ≥ 2,500 บาท (รหัสอื่นไม่นับ) · ไม่นับ Nestle / Colgate`;
 }
 
 /* ---------- การ์ดรายคน (Sales Performance & Action Center) ---------- */
@@ -813,11 +813,11 @@ function loadCard() {
   const C = SP_CONFIG.current, prev = SP_CONFIG.months.at(-1), dd = +D.lastDay.slice(8, 10);
   const [py, pm] = prev.ym.split('-').map(Number), cut = `${prev.ym}-${String(Math.min(dd, new Date(py, pm, 0).getDate())).padStart(2, '0')}`;
   pcLoading = Promise.all([
-    gq(C.bp, 'BP', `select E,AF,sum(N) where ${DCDS} group by E,AF`, 1),
-    gq(C.bp, 'BP', `select E,V,sum(N) where ${DCDS} group by E,V`, 1),
-    cacheGet('pc-p-' + cut, () => gq(prev.bp, 'BP', `select E,AF,sum(N) where ${DCDS} and A <= date '${cut}' group by E,AF`, 1)),
-    cacheGet('pc-b-' + cut, () => gq(prev.bp, 'BP', `select E,V,sum(N) where ${DCDS} and A <= date '${cut}' group by E,V`, 1)),
-    ...SP_CONFIG.months.map(m => cacheGet('pc-m-' + m.ym, () => gq(m.bp, 'BP', `select E,AF,sum(N) where ${DCDS} group by E,AF`, 1)).catch(() => [[]])),
+    gq(C.bp, 'BP', 'select E,AF,sum(AD) group by E,AF', 1),
+    gq(C.bp, 'BP', 'select E,V,sum(AD) group by E,V', 1),
+    cacheGet('pc2-p-' + cut, () => gq(prev.bp, 'BP', `select E,AF,sum(AD) where A <= date '${cut}' group by E,AF`, 1)),
+    cacheGet('pc2-b-' + cut, () => gq(prev.bp, 'BP', `select E,V,sum(AD) where A <= date '${cut}' group by E,V`, 1)),
+    ...SP_CONFIG.months.map(m => cacheGet('pc2-m-' + m.ym, () => gq(m.bp, 'BP', 'select E,AF,sum(AD) group by E,AF', 1)).catch(() => [[]])),
   ]).then(([cur, bcur, prv, bprv, ...mons]) => (PC = { at: D.at, cut, cur: perP(cur), bcur: perPB(bcur), prv: perP(prv), bprv: perPB(bprv),
       mons: SP_CONFIG.months.map((m, i) => ({ ym: m.ym, v: perP(mons[i]) })) }))
     .finally(() => { pcLoading = null; });
@@ -924,7 +924,7 @@ function renderCard() {
     <ul class="pc-acts">${acts.slice(0, 4).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="pc-goal">${target ? `<b>🏆 ต้องขายอีก ${fmtK(remain)}</b>ใน ${fmt(left)} วันทำงาน · เฉลี่ยวันละ ${fmtK(remain / Math.max(1, left))}` : '<b>🏆 เป้าหมาย</b>เพิ่มยอดขาย และลดจำนวนร้านที่เงียบลง'}</div>
   </div>
-  <div class="pc-src">ที่มา: ยอดขาย/เป้า = ชีต Report · เทียบเดือนก่อน แบรนด์ และแนวโน้ม = ชีต BP (DC + DS) · ร้านค้า = บิล 3 เดือนล่าสุด + เดือนนี้ เฉพาะร้านในชีต Customer · ไม่นับ Nestle / Colgate</div>`;
+  <div class="pc-src">ที่มา: ยอดขาย/เป้า = ชีต Report · เทียบเดือนก่อน แบรนด์ และแนวโน้ม = ชีต BP ยอด EXVat+CN*2 ทุกบิล (คิดแบบเดียวกับยอดขายในชีต Report) · ร้านค้า = บิล 3 เดือนล่าสุด + เดือนนี้ เฉพาะร้านในชีต Customer · ไม่นับ Nestle / Colgate</div>`;
   if (pcChart) { pcChart.destroy(); pcChart = null; }
   const ml = PC.mons.map(m => ymLabel(m.ym)).concat(ymLabel(SP_CONFIG.current.ym) + ' (ถึงวันนี้)'), mv = PC.mons.map(m => m.v[p] || 0).concat(cur);
   pcChart = new Chart($('#pcChart'), { type: 'bar', data: { labels: ml, datasets: [{ data: mv, backgroundColor: mv.map((_, i) => i === mv.length - 1 ? '#F2B705' : '#1d5fd1'), borderRadius: 4 }] },
@@ -1138,7 +1138,7 @@ $('#btnMenu').addEventListener('click', () => {   // sidebar เลื่อน�
     if (it.on) { b.setAttribute('aria-current', 'page'); b.style.fontWeight = '700'; b.style.background = 'var(--gold-soft)'; }
     b.addEventListener('click', () => { api?.close(); it.run(); }); wrap.appendChild(b);
   });
-  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.24 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
+  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.26 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
 });
 boot(false);
 setInterval(() => boot(false), 10 * 60 * 1000);   // อัปเดตเบื้องหลังทุก 10 นาที
