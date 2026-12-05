@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana RFM Overview v1.0</title>
+  <title>Rattana RFM Overview v1.1</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
@@ -42,6 +42,16 @@
     .ro-filters .rt-search{flex:1 1 220px}
     .ro-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);margin-right:6px;vertical-align:middle}
     .ro-score{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:1px}
+    .ro-shop{cursor:pointer}
+    .ro-shop:hover td{background:rgba(29,95,209,.06)}
+    .ro-shophead{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+    .ro-scs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+    .ro-sc{padding:10px;display:flex;flex-direction:column;align-items:center;text-align:center}
+    .ro-sc b{font-size:24px;line-height:1.2}.ro-sc b small{font-size:13px;color:var(--text-muted);font-weight:500}
+    .ro-h3{font-size:15px;margin:16px 0 6px}
+    .ro-notes{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+    .ro-notes li{border-left:4px solid var(--c);padding:6px 10px;border-radius:6px;background:rgba(127,127,127,.06);font-size:14px;line-height:1.5}
+    .ro-todo{margin:0;padding-left:20px;display:grid;gap:4px;font-size:14px}
   </style>
 </head>
 <body class="rt-app" data-rt-app-glyph="chart" data-rt-app-tone="navy">
@@ -49,7 +59,7 @@
   <main class="rt-container rt-page">
 
     <div class="ro-row">
-      <div class="ro-title"><b>Rattana RFM Overview <small class="rt-caption">v1.0</small></b><p class="rt-caption" id="ctx">กำลังโหลดข้อมูล…</p></div>
+      <div class="ro-title"><b>Rattana RFM Overview <small class="rt-caption">v1.1</small></b><p class="rt-caption" id="ctx">กำลังโหลดข้อมูล…</p></div>
       <div class="ro-filters">
         <select class="rt-select" id="fCh" aria-label="ช่องทาง"><option value="">ทุกช่องทาง</option></select>
         <button class="rt-btn rt-btn-glass" id="btnReload" type="button">ดึงข้อมูลใหม่</button>
@@ -96,7 +106,7 @@
       <section class="rt-card rt-table-card" style="margin-top:16px">
         <div class="ro-card" style="padding-bottom:8px">
           <div class="ro-row" style="margin:0 0 8px"><h2 id="listTitle" style="margin:0"></h2>
-            <label class="rt-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="q" placeholder="ค้นหาชื่อร้าน / รหัส"></label>
+            <label class="rt-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="q" placeholder="ค้นหาร้านทุกกลุ่ม: ชื่อ / รหัส"></label>
           </div>
           <p class="ro-note" id="listNote" style="margin:0"></p>
         </div>
@@ -168,11 +178,16 @@ function parseCsv(text) {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows;
 }
-async function gq(id, tq) {
+async function gq(id, tq, tries = 3) {
   const url = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?` + new URLSearchParams({ tqx: 'out:csv', sheet: 'BP', headers: 1, tq });
-  const res = await fetch(url); const txt = await res.text();
-  if (!res.ok || txt.startsWith('{') || txt.startsWith('<')) throw new Error('อ่านชีต BP ไม่ได้');
-  return parseCsv(txt).slice(1);
+  for (let i = 1; ; i++) {
+    try {
+      const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 90000);   // ชีตตอบช้าเกิน 90 วิ = ลองใหม่
+      const res = await fetch(url, { signal: ctl.signal }); const txt = await res.text(); clearTimeout(tm);
+      if (!res.ok || txt.startsWith('{') || txt.startsWith('<')) throw new Error('อ่านชีต BP ไม่ได้');
+      return parseCsv(txt).slice(1);
+    } catch (e) { if (i >= tries) throw e; await new Promise(r => setTimeout(r, 2000 * i)); }
+  }
 }
 function idb(mode, fn) {
   return new Promise((ok, no) => { const q = indexedDB.open('rfm-overview', 1);
@@ -181,39 +196,49 @@ function idb(mode, fn) {
 }
 
 /* one month from sheet BP: bills (DC/DS) per shop + other documents (returns) + shop names */
-const CACHE = 'ro-v1-';
+const CACHE = 'ro-v2-';   // v2: + หมวดสินค้า / เซลส์ รายร้าน
 async function loadMonth(m, force) {
   if (!force && !m.current) { const c = await idb('readonly', s => s.get(CACHE + m.ym)).catch(() => null); if (c) return c; }
-  const [bill, ret, nm] = await Promise.all([
+  const [bill, ret, nm, cat, rp] = await Promise.all([
     gq(m.bp, "select C,B,A,Z,sum(AD) where B starts with 'DC' or B starts with 'DS' group by C,B,A,Z"),
     gq(m.bp, "select C,Z,sum(AD) where not (B starts with 'DC' or B starts with 'DS') group by C,Z"),
     gq(m.bp, "select C,D,count(B) group by C,D"),
+    gq(m.bp, "select C,S,sum(AD) group by C,S"),   // หมวดสินค้า (Cat_Type)
+    gq(m.bp, "select C,F,sum(AD) group by C,F"),   // เซลส์ตามบิล
   ]);
-  const out = { ym: m.ym, bill: [], ret: [], names: {} };
+  const out = { ym: m.ym, bill: [], ret: [], names: {}, cat: [], rep: [] };
   bill.forEach(([c, b, a, z, v]) => { c = c.trim(); if (c) out.bill.push([c, b, dayNum(a), z, num(v)]); });
   ret.forEach(([c, z, v]) => { c = c.trim(); if (c) out.ret.push([c, z, num(v)]); });
   nm.forEach(([c, n]) => { c = c.trim(); if (c && n) out.names[c] = n.trim(); });
+  cat.forEach(([c, t, v]) => { c = c.trim(); if (c) out.cat.push([c, (t || '').trim() || '(ไม่ระบุ)', num(v)]); });
+  rp.forEach(([c, n, v]) => { c = c.trim(); if (c && n) out.rep.push([c, n.trim(), num(v)]); });
   out.at = Date.now();
   await idb('readwrite', s => s.put(out, CACHE + m.ym)).catch(() => null);
   return out;
 }
 
-let MONTHS = [], SHOPS = [], ASOF = null;
+let MONTHS = [], SHOPS = [], ASOF = null, BYC = new Map();
 const st = { ch: '', seg: 'cant', q: '' };
 
 function build() {
   const C = new Map(); ASOF = null;
-  const get = c => C.get(c) || C.set(c, { c, bills: new Set(), last: null, m: 0, chs: {}, name: '' }).get(c);
+  const get = c => C.get(c) || C.set(c, { c, bills: new Set(), last: null, m: 0, chs: {}, name: '', mon: {}, days: new Set(), cat: {}, rep: {}, ret: 0 }).get(c);
+  const mon = (x, ym) => x.mon[ym] ||= { m: 0, b: new Set() };
   for (const mo of MONTHS) {
-    for (const [c, b, d, z, v] of mo.bill) { const x = get(c); x.bills.add(b); x.m += v; x.chs[z] = (x.chs[z] || 0) + v;
-      if (d != null) { if (x.last == null || d > x.last) x.last = d; if (ASOF == null || d > ASOF) ASOF = d; } }
-    for (const [c, , v] of mo.ret) get(c).m += v;
+    for (const [c, b, d, z, v] of mo.bill) { const x = get(c), y = mon(x, mo.ym); x.bills.add(b); x.m += v; x.chs[z] = (x.chs[z] || 0) + v; y.m += v; y.b.add(b);
+      if (d != null) { x.days.add(d); if (x.last == null || d > x.last) x.last = d; if (ASOF == null || d > ASOF) ASOF = d; } }
+    for (const [c, , v] of mo.ret) { const x = get(c); x.m += v; x.ret += v; mon(x, mo.ym).m += v; }
+    for (const [c, t, v] of mo.cat || []) { const x = get(c); (x.cat[t] ||= {})[mo.ym] = ((x.cat[t] || {})[mo.ym] || 0) + v; }
+    for (const [c, n, v] of mo.rep || []) { const x = get(c); x.rep[n] = (x.rep[n] || 0) + v; }
     for (const [c, n] of Object.entries(mo.names)) if (C.has(c)) C.get(c).name = n;
   }
   SHOPS = [...C.values()].filter(x => x.last != null).map(x => ({
     c: x.c, name: x.name || x.c, last: x.last, r: ASOF - x.last, f: x.bills.size, m: x.m,
     ch: Object.entries(x.chs).sort((a, b) => b[1] - a[1])[0]?.[0] || '(ไม่ระบุ)',
+    mon: x.mon, days: [...x.days].sort((a, b) => a - b), cat: x.cat, ret: x.ret,
+    reps: [...new Set(Object.entries(x.rep).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([n]) => n.replace(/\s*\(.*?\)\s*$/, '').trim()))],
   }));
+  BYC = new Map(SHOPS.map(s => [s.c, s]));
   /* score 1–5 by 20% bands inside each channel */
   const by = {}; SHOPS.forEach(s => (by[s.ch] ||= []).push(s));
   const band = (arr, key, desc, out) => { const s = [...arr].sort((a, b) => desc ? b[key] - a[key] : a[key] - b[key]);
@@ -288,24 +313,107 @@ function render() {
 
 function renderList(list) {
   const s = SEG[st.seg], q = st.q.trim().toLowerCase();
-  const rows = list.filter(x => x.seg === st.seg && (!q || x.name.toLowerCase().includes(q) || x.c.includes(q))).sort((a, b) => b.m - a.m);
-  $('#listTitle').innerHTML = `<span class="ro-dot" style="--c:${s.c}"></span>${s.n} · ${fmt(rows.length)} ร้าน`;
-  $('#listNote').textContent = `${s.a} · เรียงตามยอดขายมากไปน้อย` + (rows.length > 300 ? ' · แสดง 300 ร้านแรก' : '');
-  $('#shopTbl').innerHTML = rows.slice(0, 300).map(x => `<tr>
-    <td><div class="rt-cell-main">${esc(x.name)}</div><div class="rt-cell-sub">${esc(x.c)}</div></td>
+  const rows = (q ? list.filter(x => x.name.toLowerCase().includes(q) || x.c.includes(q)) : list.filter(x => x.seg === st.seg)).sort((a, b) => b.m - a.m);
+  $('#listTitle').innerHTML = q ? `ผลค้นหา "${esc(st.q.trim())}" · ${fmt(rows.length)} ร้าน (ทุกกลุ่ม)` : `<span class="ro-dot" style="--c:${s.c}"></span>${s.n} · ${fmt(rows.length)} ร้าน`;
+  $('#listNote').textContent = (q ? '' : s.a + ' · ') + 'เรียงตามยอดขายมากไปน้อย · กดที่ร้านเพื่อดูวิเคราะห์รายร้าน' + (rows.length > 300 ? ' · แสดง 300 ร้านแรก' : '');
+  $('#shopTbl').innerHTML = rows.slice(0, 300).map(x => { const g = SEG[x.seg]; return `<tr class="ro-shop" data-c="${esc(x.c)}" tabindex="0">
+    <td><div class="rt-cell-main">${esc(x.name)}</div><div class="rt-cell-sub">${esc(x.c)}${q ? ` · <span style="color:${g.c}">${g.n}</span>` : ''}</div></td>
     <td>${esc(x.ch)}</td>
     <td class="rt-right"><div class="rt-cell-main">${thDate(x.last)}</div><div class="rt-cell-sub">${fmt(x.r)} วันก่อน</div></td>
     <td class="rt-right">${fmt(x.f)}</td><td class="rt-right">${fmtM(x.m)}</td>
-    <td class="rt-right ro-score">${x.sr}·${x.sf}·${x.sm}</td></tr>`).join('') || '<tr><td colspan="6" class="rt-center" style="padding:32px">ไม่มีร้านในกลุ่มนี้</td></tr>';
+    <td class="rt-right ro-score">${x.sr}·${x.sf}·${x.sm}</td></tr>`; }).join('') || '<tr><td colspan="6" class="rt-center" style="padding:32px">ไม่พบร้าน</td></tr>';
+}
+
+/* ---------- วิเคราะห์รายร้าน ---------- */
+const median = a => { const s = [...a].sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h-1] + s[h]) / 2; };
+const chg = (a, b) => b > 0 ? a / b - 1 : null;
+const chgTxt = (v, abs) => v == null ? '-' : `<b style="color:${v < -0.05 ? '#DC2626' : v > 0.05 ? '#15803D' : 'inherit'}">${abs ? '' : v > 0 ? '+' : ''}${((abs ? Math.abs(v) : v) * 100).toFixed(0)}%</b>`;
+function analyse(x) {
+  const yms = MONTHS.map(m => m.ym), cur = RO_CONFIG.months.find(m => m.current)?.ym;
+  const closed = yms.filter(y => y !== cur), recent = closed.slice(-2), early = closed.slice(0, -2);
+  const avg = (ys, f) => ys.length ? ys.reduce((a, y) => a + f(y), 0) / ys.length : 0;
+  const mM = y => x.mon[y]?.m || 0;
+  const per = ys => ys.length ? (ys.length > 1 ? `${TH_MON[+ys[0].slice(5) - 1]}–${TH_MON[+ys.at(-1).slice(5) - 1]}` : TH_MON[+ys[0].slice(5) - 1]) : '-';
+  const A = { cur, closed, recent, early, eLbl: per(early), rLbl: per(recent), eAvg: avg(early, mM), rAvg: avg(recent, mM), mM, notes: [] };
+  A.trend = chg(A.rAvg, A.eAvg);
+  const gaps = x.days.slice(1).map((d, i) => d - x.days[i]);
+  A.gap = gaps.length ? median(gaps) : null;
+  A.overdue = A.gap != null && x.r > Math.max(A.gap * 2, A.gap + 7);
+  if (cur) { const [y, m] = cur.split('-').map(Number), d0 = Date.UTC(y, m - 1, 1) / 864e5;
+    A.curDays = ASOF - d0 + 1; A.dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    A.mtd = mM(cur); A.proj = A.curDays > 0 ? A.mtd / A.curDays * A.dim : 0; A.prev = mM(closed.at(-1)); }
+  /* หมวดสินค้า */
+  const thr = Math.max(1000, A.eAvg * 0.05);
+  A.cats = Object.entries(x.cat).map(([t, v]) => { const e = avg(early, y => v[y] || 0), r = avg(recent, y => v[y] || 0), c = cur ? v[cur] || 0 : 0;
+    return { t, e, r, c, tot: Object.values(v).reduce((a, b) => a + b, 0) }; }).filter(o => o.tot > 0).sort((a, b) => b.tot - a.tot);
+  A.stopped = A.cats.filter(o => o.e >= thr && o.r <= 0 && o.c <= 0);
+  A.dropped = A.cats.filter(o => o.e >= thr && o.r > 0 && o.r < o.e * 0.5);
+  A.added = A.cats.filter(o => o.e <= 0 && o.r >= 1000);
+  /* ข้อสังเกต */
+  const N = (tone, html) => A.notes.push({ tone, html });
+  if (A.trend != null) N(A.trend < -0.2 ? 'bad' : A.trend > 0.1 ? 'good' : 'mid', `ยอดเฉลี่ย ${A.rLbl} ${fmtM(A.rAvg)}/เดือน ${A.trend < 0 ? 'ลดลง' : 'เพิ่มขึ้น'} ${chgTxt(A.trend, true)} จาก ${A.eLbl} (${fmtM(A.eAvg)}/เดือน)`);
+  else if (A.rAvg > 0) N('good', `เพิ่งเริ่มซื้อใน ${A.rLbl} เฉลี่ย ${fmtM(A.rAvg)}/เดือน`);
+  if (A.gap != null) N(A.overdue ? 'bad' : 'mid', `ปกติซื้อทุก ~${fmt(A.gap)} วัน · ครั้งล่าสุด ${thDate(x.last)} (${fmt(x.r)} วันก่อน)${A.overdue ? ' — <b style="color:#DC2626">เลยรอบซื้อปกติแล้ว</b>' : ''}`);
+  else N('mid', `ซื้อแค่วันเดียว (${thDate(x.last)}, ${fmt(x.r)} วันก่อน)`);
+  const curM = cur ? TH_MON[+cur.slice(5) - 1] : '';
+  if (cur && A.mtd <= 0) N(A.overdue ? 'bad' : 'mid', `${curM} ยังไม่ได้ซื้อ (ผ่านมา ${A.curDays} วัน)`);
+  else if (cur && A.prev > 0 && A.curDays < 7) N('mid', `${curM} ซื้อแล้ว ${fmtM(A.mtd)} ใน ${A.curDays} วัน (${TH_MON[+A.closed.at(-1).slice(5) - 1]} ทั้งเดือน ${fmtM(A.prev)})`);
+  else if (cur && A.prev > 0) { const p = chg(A.proj, A.prev);
+    N(p < -0.2 ? 'bad' : p > 0.1 ? 'good' : 'mid', `${TH_MON[+cur.slice(5) - 1]} ซื้อแล้ว ${fmtM(A.mtd)} ใน ${A.curDays} วัน · ถ้าซื้อเท่านี้ทั้งเดือน ≈ ${fmtM(A.proj)} เทียบ ${TH_MON[+A.closed.at(-1).slice(5) - 1]} ${fmtM(A.prev)} (${chgTxt(p)})`); }
+  if (A.stopped.length) N('bad', `หยุดซื้อหมวด: ${A.stopped.slice(0, 5).map(o => `<b>${esc(o.t)}</b> (เคย ${fmtM(o.e)}/เดือน)`).join(', ')}`);
+  if (A.dropped.length) N('bad', `ซื้อลดลงเกินครึ่ง: ${A.dropped.slice(0, 5).map(o => `<b>${esc(o.t)}</b> ${fmtM(o.e)} → ${fmtM(o.r)}`).join(', ')}`);
+  if (A.added.length) N('good', `เริ่มซื้อหมวดใหม่: ${A.added.slice(0, 5).map(o => `<b>${esc(o.t)}</b> (${fmtM(o.r)}/เดือน)`).join(', ')}`);
+  const gross = x.m - x.ret;
+  if (x.ret < 0 && gross > 0 && -x.ret / gross >= 0.03) N('bad', `มีคืนสินค้า/ลดหนี้ ${fmtM(-x.ret)} (${pct(-x.ret / gross)} ของยอดซื้อ)`);
+  /* สิ่งที่ควรทำ */
+  const onRhythm = A.gap != null && x.r <= A.gap * 1.5;
+  const todo = [(x.seg === 'cant' || x.seg === 'risk') && onRhythm
+    ? `ยังซื้อตามรอบปกติของร้านนี้ (คะแนน R ต่ำเพราะร้าน ${x.ch} อื่นซื้อถี่กว่า) · ติดตามว่ารอบถัดไปซื้อไหม`
+    : SEG[x.seg].a];
+  if (A.overdue) todo.push(`โทรหรือเข้าเยี่ยมภายในสัปดาห์นี้ (ห่างมา ${fmt(x.r)} วัน)`);
+  if (A.stopped.length) todo.push(`ถามเหตุผลที่หยุดซื้อ ${A.stopped.slice(0, 3).map(o => o.t).join(', ')} แล้วเสนอกลับ`);
+  else if (A.dropped.length) todo.push(`ดันหมวด ${A.dropped.slice(0, 3).map(o => o.t).join(', ')} ให้กลับมาเท่าเดิม`);
+  if (A.trend != null && A.trend > 0.1 && !A.overdue) todo.push('ร้านกำลังโต เสนอสินค้าหมวดที่ยังไม่ได้ซื้อ');
+  A.todo = todo;
+  return A;
+}
+function openShop(c) {
+  const x = BYC.get(c); if (!x) return;
+  const A = analyse(x), g = SEG[x.seg], maxM = Math.max(...MONTHS.map(m => A.mM(m.ym)), 1);
+  const toneC = { bad: '#DC2626', good: '#15803D', mid: '#1D5FD1' };
+  const sc = (l, v, d) => `<div class="rt-glass ro-sc"><span class="rt-cell-sub">${l}</span><b>${v}<small>/5</small></b><span class="rt-cell-sub">${d}</span></div>`;
+  const html = `
+    <div class="ro-shophead"><span class="rt-badge" style="background:${g.c};color:#fff">${g.n} · ${g.en}</span>
+      <span class="rt-cell-sub">${esc(x.c)} · ${esc(x.ch)}${x.reps.length ? ' · เซลส์: ' + x.reps.slice(0, 3).map(esc).join(', ') : ''}</span></div>
+    <div class="ro-scs">${sc('R ซื้อล่าสุด', x.sr, fmt(x.r) + ' วันก่อน')}${sc('F ความถี่', x.sf, fmt(x.f) + ' บิล')}${sc('M ยอดขาย', x.sm, fmtM(x.m))}</div>
+    <p class="ro-note" style="margin:4px 0 12px">คะแนนเทียบกับร้าน ${esc(x.ch)} ด้วยกัน · ยอดต่อบิลเฉลี่ย ${fmtM((x.m - x.ret) / (x.f || 1))}</p>
+    <h3 class="ro-h3">ข้อสังเกต</h3>
+    <ul class="ro-notes">${A.notes.map(n => `<li style="--c:${toneC[n.tone]}">${n.html}</li>`).join('')}</ul>
+    <h3 class="ro-h3">สิ่งที่ควรทำ</h3>
+    <ol class="ro-todo">${A.todo.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+    <h3 class="ro-h3">ยอดรายเดือน</h3>
+    <div class="rt-table-wrap"><table class="rt-table"><thead><tr><th>เดือน</th><th class="rt-right">บิล</th><th class="rt-right">ยอดขาย</th><th style="width:40%"></th></tr></thead><tbody>
+      ${MONTHS.map(m => { const v = A.mM(m.ym), b = x.mon[m.ym]?.b.size || 0;
+        return `<tr><td>${ymLabel(m.ym)}${m.ym === A.cur ? ' <span class="rt-cell-sub">(ถึง ' + thDate(ASOF) + ')</span>' : ''}</td><td class="rt-right">${fmt(b)}</td><td class="rt-right">${fmtM(v)}</td>
+          <td><span class="ro-bar" style="--c:${g.c}"><i style="width:${Math.max(0, v / maxM * 100)}%"></i></span></td></tr>`; }).join('')}
+    </tbody></table></div>
+    <h3 class="ro-h3">หมวดสินค้า (เฉลี่ยต่อเดือน)</h3>
+    <div class="rt-table-wrap"><table class="rt-table" style="min-width:520px"><thead><tr><th>หมวด</th><th class="rt-right">${A.eLbl}</th><th class="rt-right">${A.rLbl}</th><th class="rt-right">เปลี่ยน</th><th class="rt-right">${A.cur ? TH_MON[+A.cur.slice(5) - 1] + ' ถึงตอนนี้' : ''}</th></tr></thead><tbody>
+      ${A.cats.slice(0, 15).map(o => `<tr><td class="rt-cell-main">${esc(o.t)}</td><td class="rt-right">${fmtM(o.e)}</td><td class="rt-right">${fmtM(o.r)}</td><td class="rt-right">${o.e > 0 ? chgTxt(chg(o.r, o.e)) : o.r > 0 ? '<b style="color:#15803D">ใหม่</b>' : '-'}</td><td class="rt-right">${fmtM(o.c)}</td></tr>`).join('') || '<tr><td colspan="5">ไม่มีข้อมูลหมวด</td></tr>'}
+    </tbody></table></div>`;
+  if (window.RattanaUI?.popup) RattanaUI.popup({ title: x.name, content: html, actions: [{ label: 'ปิด', variant: 'glass', value: '' }] });
+  else { const w = window.open('', '_blank'); w.document.write(html); }
 }
 
 async function load(force) {
   const btn = $('#btnReload'); window.RattanaUI?.setLoading?.(btn, true);
   $('#loadBox').hidden = false;
   try {
-    let done = 0;
-    MONTHS = await Promise.all(RO_CONFIG.months.map(m => loadMonth(m, force).then(r => {
-      $('#loadMsg').textContent = `อ่านแล้ว ${++done}/${RO_CONFIG.months.length} เดือน (${ymLabel(m.ym)})`; return r; })));
+    MONTHS = [];   // ทีละเดือน: ยิงพร้อมกันหลายไฟล์แล้ว Google Sheet ตอบช้า/ค้าง
+    for (const [i, m] of RO_CONFIG.months.entries()) {
+      $('#loadMsg').textContent = `กำลังอ่าน ${ymLabel(m.ym)} (${i + 1}/${RO_CONFIG.months.length} เดือน) · เดือนที่อ่านแล้วจะจำไว้ ครั้งต่อไปเร็วขึ้น`;
+      MONTHS.push(await loadMonth(m, force));
+    }
     build(); $('#app').hidden = false; $('#loadBox').hidden = true; render();
   } catch (e) {
     console.error(e);
@@ -316,6 +424,8 @@ async function load(force) {
 
 $('#fCh').addEventListener('change', e => { st.ch = e.target.value; render(); });
 $('#q').addEventListener('input', e => { st.q = e.target.value; renderList(SHOPS.filter(s => !st.ch || s.ch === st.ch)); });
+$('#shopTbl').addEventListener('click', e => { const r = e.target.closest('.ro-shop'); if (r) openShop(r.dataset.c); });
+$('#shopTbl').addEventListener('keydown', e => { const r = e.target.closest('.ro-shop'); if (r && e.key === 'Enter') openShop(r.dataset.c); });
 $('#btnReload').addEventListener('click', () => load(true));
 const pick = el => { st.seg = el.dataset.k; render(); $('#listTitle').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 $('#segs').addEventListener('click', e => { const el = e.target.closest('.ro-seg'); if (el) pick(el); });
