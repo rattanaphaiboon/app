@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana Sales Pulse v3.26</title>
+  <title>Rattana Sales Pulse v3.28</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
@@ -117,6 +117,7 @@
     .pc-tbl td{font-size:13px;padding:6px 8px;border:1px solid #e6ecf5;vertical-align:top}
     .pc-tbl .r{text-align:right;white-space:nowrap}
     .pc-tbl .c{text-align:center}
+    .pc-sug{display:block;margin-top:4px;padding:3px 7px;border-radius:7px;background:#f3f7ff;color:#1e3a8a;font-size:12px;line-height:1.35}
     .pc-tbl tr.today td{background:#fff8e1}
     .pc-tbl small{display:block;color:#64748b;font-size:11px}
     .pc-tag{display:inline-block;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:800;background:var(--bg);color:var(--c);white-space:nowrap}
@@ -331,8 +332,8 @@ const routeOf = c => ROUTE[c] || (GROUP[c] || []).map(k => ROUTE[k]).find(Boolea
 const inCust = c => CUSTSET.has(c) || (GROUP[c] || []).some(k => CUSTSET.has(k));
 const canon = c => CANON[c] || c;
 const nameIn = (names, c) => names[c] || (GROUP[c] || []).map(k => names[k]).find(Boolean);
-async function loadCustMap() {
-  const C = SP_CONFIG.customer, rows = (await gq(C.id, C.sheet, 'select B,AG,AK,L,A,E,H,AH,K', 1)).slice(1), P = {}, oneId = {};
+function buildCustMap(all) {
+  const rows = all.slice(1), P = {}, oneId = {};
   const find = x => { P[x] ??= x; while (P[x] !== x) { P[x] = P[P[x]]; x = P[x]; } return x; };
   CUSTSET = new Set();
   ROUTE = {}; CINFO = {};
@@ -432,24 +433,33 @@ function shopStatus(r) {
     sumUrgent: list.filter(x => x.tags.includes('urgent')).reduce((a,x)=>a+x.avg,0) };
 }
 
-async function loadLive() {
-  const C = SP_CONFIG.current, msg = t => $('#loadMsg').textContent = t;
-  msg('Report: RSP ปลีก · RSP ส่ง · EFO · Setting');
-  const [rp, rs, efo, set] = await Promise.all([
+/* ข้อมูลเดือนนี้: ดึงทุกชีตพร้อมกันรอบเดียว แล้วจำไว้ในเครื่อง (เปิดครั้งต่อไปขึ้นทันที แล้วค่อยอัปเดตตามหลัง) */
+const LIVE_KEY = 'live-v1-' + SP_CONFIG.current.ym;
+async function fetchLiveRaw() {
+  const C = SP_CONFIG.current, CU = SP_CONFIG.customer;
+  const [rp, rs, efo, set, custRows, daily, cust, curBuy, saleRoo, effRaw, pcCur, pcB] = await Promise.all([
     gq(C.report, 'RSP ปลีก', "select C,D,E,F,G,H,I,J,K,L,M,N,O,P where F matches '[A-Z0-9]+'"),
     gq(C.report, 'RSP ส่ง',  "select C,D,E,F,G,H,I,J,K,L,M,N,O,P where F matches '[A-Z0-9]+'"),
     gq(C.report, 'EFO', "select D,E,F,H,I,K,L where D matches '[A-Z0-9]+'"),
     gq(C.report, 'Setting', 'select A,B'),
-  ]);
-  msg('Sales DATA BP: ยอดรายวัน · รายร้าน');
-  const [, daily, cust, curBuy, saleRoo, effRaw] = await Promise.all([
-    loadCustMap().catch(e => console.warn('Customer sheet', e)),
+    gq(CU.id, CU.sheet, 'select B,AG,AK,L,A,E,H,AH,K', 1).catch(e => (console.warn('Customer sheet', e), null)),
     gq(C.bp, 'BP', 'select A,E,sum(AD),count(B) group by A,E', 1),
     gq(C.bp, 'BP', 'select E,C,D,sum(AD) group by E,C,D', 1),   // ยอดสุทธิต่อร้าน: EXVat+CN*2 ทุกบิล (แบบเดียวกับชีต Report)
     gq(C.bp, 'BP', "select E,C,A,sum(AD) where B starts with 'DC' or B starts with 'DS' group by E,C,A", 1),
     gq(C.bp, 'BP', "select E,AF,count(B) where AF is not null group by E,AF", 1),   // ชื่อพนักงานขาย: คอลัมน์ Sale NO ROO (รวมรหัส ROO เข้ากับคนเดียวกัน)
     gq(C.bp, 'BP', 'select E,C,sum(AD) group by E,C', 1).catch(() => [[]]),   // Effective Outlet: ยอด EXVat+CN*2 ต่อร้าน ทุกบิลในเดือน
+    gq(C.bp, 'BP', 'select E,AF,sum(AD) group by E,AF', 1).catch(() => null),   // การ์ดรายคน: ยอดเดือนนี้ต่อคน
+    gq(C.bp, 'BP', 'select E,V,sum(AD) group by E,V', 1).catch(() => null),    // การ์ดรายคน: ยอดเดือนนี้ต่อแบรนด์
   ]);
+  return { at: Date.now(), rp, rs, efo, set, custRows, daily, cust, curBuy, saleRoo, effRaw, pcCur, pcB };
+}
+async function loadLive(fresh) {
+  const raw = fresh || await fetchLiveRaw();
+  idb('readwrite', s => s.put(raw, LIVE_KEY)).catch(() => null);
+  buildLive(raw);
+}
+function buildLive({ at, rp, rs, efo, set, custRows, daily, cust, curBuy, saleRoo, effRaw, pcCur, pcB }) {
+  if (custRows) buildCustMap(custRows);
   const person = personMap(saleRoo);
   const curB = {}; curBuy.slice(1).forEach(([e, c, a]) => { const d = dayNum(a); if (d != null && c) (curB[e] ||= []).push([c, d]); });
   const S = Object.fromEntries(set.map(r => [r[0].trim(), r[1]]));
@@ -488,7 +498,7 @@ async function loadLive() {
   const partialBU = new Set(Object.entries(buN).filter(([, [n, p]]) => p / n >= .5).map(([b]) => b));
   // partial = whole BU not in BP, or a rep with sales in Report but no rows at all in BP (single-rep gaps are left alone: Report and BP can differ a bit)
   for (const x of reps.values()) x.bpPartial = partialBU.has(x.bu) || (x.actual > 0 && !x.hasBP);
-  D = { saleNames, person, exclSet, effRaw: effRaw.slice(1), custRaw: cust.slice(1), curBuy: curB, partialBU, tu, wd, left, done: Math.round(tu * wd), days, lastDay, reps: [...reps.values()].filter(r => r.target > 0 || r.actual > 0), at: new Date() };
+  D = { saleNames, person, exclSet, effRaw: effRaw.slice(1), custRaw: cust.slice(1), curBuy: curB, partialBU, tu, wd, left, done: Math.round(tu * wd), days, lastDay, reps: [...reps.values()].filter(r => r.target > 0 || r.actual > 0), at: new Date(at), pcCur, pcB };
   derive();
 }
 
@@ -813,8 +823,8 @@ function loadCard() {
   const C = SP_CONFIG.current, prev = SP_CONFIG.months.at(-1), dd = +D.lastDay.slice(8, 10);
   const [py, pm] = prev.ym.split('-').map(Number), cut = `${prev.ym}-${String(Math.min(dd, new Date(py, pm, 0).getDate())).padStart(2, '0')}`;
   pcLoading = Promise.all([
-    gq(C.bp, 'BP', 'select E,AF,sum(AD) group by E,AF', 1),
-    gq(C.bp, 'BP', 'select E,V,sum(AD) group by E,V', 1),
+    D.pcCur || gq(C.bp, 'BP', 'select E,AF,sum(AD) group by E,AF', 1),
+    D.pcB || gq(C.bp, 'BP', 'select E,V,sum(AD) group by E,V', 1),
     cacheGet('pc2-p-' + cut, () => gq(prev.bp, 'BP', `select E,AF,sum(AD) where A <= date '${cut}' group by E,AF`, 1)),
     cacheGet('pc2-b-' + cut, () => gq(prev.bp, 'BP', `select E,V,sum(AD) where A <= date '${cut}' group by E,V`, 1)),
     ...SP_CONFIG.months.map(m => cacheGet('pc2-m-' + m.ym, () => gq(m.bp, 'BP', 'select E,AF,sum(AD) group by E,AF', 1)).catch(() => [[]])),
@@ -834,6 +844,7 @@ function renderCard() {
     return;
   }
   const p = st.sale, TG = D.tu || 0, all = personRfm(), L = (all[p] || []).filter(x => !x.moved), nm = {};
+  if (!SG && !pcSugWait) { pcSugWait = true; loadSug().then(() => { if (st.tab === 'card') renderCard(); }).catch(e => console.warn('Suggestion', e)).finally(() => { pcSugWait = false; }); }
   D.custRaw.forEach(([, c, n]) => { if (c && n) nm[c] ||= n; });
   const sum = (l, f) => l.reduce((a, x) => a + (f(x) || 0), 0);
   // KPI
@@ -906,7 +917,7 @@ function renderCard() {
     <table class="pc-tbl"><thead><tr><th class="c">ลำดับ</th><th>ร้านค้า</th><th>รูท</th><th class="r">เดือนนี้ / ปกติต่อเดือน</th><th>ปัญหา</th><th>สิ่งที่ต้องทำ</th><th class="c">ระดับ</th></tr></thead><tbody>
     ${items.length ? items.slice(0, 10).map((o, i) => `<tr><td class="c">${i + 1}</td><td><b>${esc(o.n || o.c)}</b><small>${esc(o.c)}</small></td><td>${esc(routeOf(o.c) || '-')}</td>
       <td class="r">${fmt(o.cur)} / ${fmt(o.avg)}${o.avg > 0 ? `<small class="${o.cur < o.avg * TG ? 'pc-down' : 'pc-up'}">${pct(o.cur / o.avg)} ของปกติ</small>` : ''}</td>
-      <td><b>${esc(o.prob)}</b><small>${esc(o.det)}</small></td><td>${esc(o.act)}</td><td class="c">${tag(o.t)}</td></tr>`).join('')
+      <td><b>${esc(o.prob)}</b><small>${esc(o.det)}</small></td><td>${esc(o.act)}${sugPick(o.c, p).map(g => `<span class="pc-sug">${g.tag} ${esc(g.name)}</span>`).join('')}</td><td class="c">${tag(o.t)}</td></tr>`).join('')
       : '<tr><td colspan="7" class="c" style="padding:18px">ไม่มีร้านที่ต้องติดตามในตัวเลือกนี้ 👍</td></tr>'}
     </tbody></table></div>
   <div class="pc-3">
@@ -924,7 +935,7 @@ function renderCard() {
     <ul class="pc-acts">${acts.slice(0, 4).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="pc-goal">${target ? `<b>🏆 ต้องขายอีก ${fmtK(remain)}</b>ใน ${fmt(left)} วันทำงาน · เฉลี่ยวันละ ${fmtK(remain / Math.max(1, left))}` : '<b>🏆 เป้าหมาย</b>เพิ่มยอดขาย และลดจำนวนร้านที่เงียบลง'}</div>
   </div>
-  <div class="pc-src">ที่มา: ยอดขาย/เป้า = ชีต Report · เทียบเดือนก่อน แบรนด์ และแนวโน้ม = ชีต BP ยอด EXVat+CN*2 ทุกบิล (คิดแบบเดียวกับยอดขายในชีต Report) · ร้านค้า = บิล 3 เดือนล่าสุด + เดือนนี้ เฉพาะร้านในชีต Customer · ไม่นับ Nestle / Colgate</div>`;
+  <div class="pc-src">ที่มา: ยอดขาย/เป้า = ชีต Report · เทียบเดือนก่อน แบรนด์ และแนวโน้ม = ชีต BP ยอด EXVat+CN*2 ทุกบิล (คิดแบบเดียวกับยอดขายในชีต Report) · ร้านค้า = บิล 3 เดือนล่าสุด + เดือนนี้ เฉพาะร้านในชีต Customer · ไม่นับ Nestle / Colgate · สินค้าแนะนำในช่องสิ่งที่ต้องทำ = สุ่ม 2 ตัวต่อร้าน (เปลี่ยนทุกวัน) จาก 💰 ขายดีในอำเภอ · 🐢 เดดสต๊อก · 🆕 สินค้าใหม่ ของคลังร้าน</div>`;
   if (pcChart) { pcChart.destroy(); pcChart = null; }
   const ml = PC.mons.map(m => ymLabel(m.ym)).concat(ymLabel(SP_CONFIG.current.ym) + ' (ถึงวันนี้)'), mv = PC.mons.map(m => m.v[p] || 0).concat(cur);
   pcChart = new Chart($('#pcChart'), { type: 'bar', data: { labels: ml, datasets: [{ data: mv, backgroundColor: mv.map((_, i) => i === mv.length - 1 ? '#F2B705' : '#1d5fd1'), borderRadius: 4 }] },
@@ -969,6 +980,28 @@ async function sgCached(key, ttl, fn) {
   if (c && Date.now() - c.t < ttl) return c.v;
   const v = await fn(); await idb('readwrite', s => s.put({ t: Date.now(), v }, key)).catch(() => null); return v;
 }
+/* สุ่มสินค้าแนะนำให้ร้าน (ใช้ในการ์ดรายคน): ขายดีในอำเภอ + เดดสต๊อก + สินค้าใหม่ ของคลังร้าน · สุ่มคงที่ต่อร้านต่อวัน */
+function sugPick(c, p, n = 2) {
+  if (!SG) return [];
+  const info = CINFO[c] || (GROUP[c] || []).map(k => CINFO[k]).find(Boolean) || {};
+  const repWh = (D.reps.find(r => (D.person[r.bp] || r.bp) === p && SG_WH.includes(String(r.w).toUpperCase())) || {}).w;
+  const fixW = w => { w = String(w || '').toUpperCase(); return w === 'HQ' ? 'W1' : w; };
+  const wh = [info.wh, info.wh2, repWh, 'W1'].map(fixW).find(w => SG_WH.includes(w));
+  const amp = extractDistrict(info.addr), type = String(info.type || '').trim(), m = SG.dreco[amp], tb = m && type && m.byType[type];
+  const hist = SGP[p + '|' + D.at.getTime()]?.hist, seen = new Set(), pool = [];
+  const push = (name, tag) => { const k = pKey(name); if (!k || seen.has(k) || hist?.has(canon(c) + '|' + k)) return; seen.add(k); pool.push({ name, tag }); };
+  if (m) (tb && tb.items.length ? tb.items : m.pen).filter(r => r.baht > 0).sort((a, b) => b.baht - a.baht).slice(0, 8).forEach(r => push(r.name, '💰'));
+  (SG.dead[wh] || []).slice(0, 8).forEach(o => push(o.p.name, '🐢'));
+  (SG.news[wh] || []).slice(0, 8).forEach(o => push(o.p.name, '🆕'));
+  let h = 2166136261; for (const ch of c + new Date().toISOString().slice(0, 10)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const rnd = () => ((h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909)) >>> 0) / 4294967296;
+  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  const out = [], tags = new Set();   // พยายามให้คนละหมวด
+  pool.forEach(o => { if (out.length < n && !tags.has(o.tag)) { out.push(o); tags.add(o.tag); } });
+  pool.forEach(o => { if (out.length < n && !out.includes(o)) out.push(o); });
+  return out;
+}
+let pcSugWait = false;
 function loadSug() {
   if (SG && Date.now() - SG.at < 10 * 60e3) return Promise.resolve(SG);
   if (sgLoading) return sgLoading;
@@ -1104,15 +1137,22 @@ new MutationObserver(() => render()).observe(document.documentElement, {attribut
 async function boot(manual) {
   const btn = $('#btnRefresh'); if (btn) window.RattanaUI?.setLoading?.(btn, true);
   if (!D) { $('#loadBox').hidden = false; }
-  try {
-    await loadLive();
-    while (!window.Chart) await new Promise(r=>setTimeout(r,80));
+  loadRfm();   // บิล 3 เดือน: เริ่มพร้อมกันเลย ไม่ต้องรอข้อมูลเดือนนี้
+  const showLive = stale => {
     $('#loadBox').hidden = true; $('#fRow').hidden = false;
     document.querySelectorAll('.sp-tab').forEach(s=>s.hidden = s.id!=='tab-'+st.tab);
     const t = D.at, last = D.lastDay ? thDate(new Date(D.lastDay)) : '-';
-    $('#ctxDate').textContent = `เดือน ${ymLabel(SP_CONFIG.current.ym)} · ยอดบิลถึง ${last} · ดึงข้อมูล ${String(t.getHours()).padStart(2,'0')}.${String(t.getMinutes()).padStart(2,'0')} น.`;
+    $('#ctxDate').textContent = `เดือน ${ymLabel(SP_CONFIG.current.ym)} · ยอดบิลถึง ${last} · ดึงข้อมูล ${String(t.getHours()).padStart(2,'0')}.${String(t.getMinutes()).padStart(2,'0')} น.` + (stale ? ' · กำลังอัปเดต…' : '');
     render();
-    loadRfm();
+  };
+  try {
+    if (!D && !manual) {   // เปิดแอป: แสดงข้อมูลที่จำไว้ทันที แล้วดึงใหม่ตามหลัง
+      const old = await idb('readonly', s => s.get(LIVE_KEY)).catch(() => null);
+      if (old) { buildLive(old); while (!window.Chart) await new Promise(r=>setTimeout(r,80)); showLive(true); }
+    }
+    await loadLive();
+    while (!window.Chart) await new Promise(r=>setTimeout(r,80));
+    showLive(false);
     if (manual) window.RattanaUI?.toast?.('อัปเดตข้อมูลแล้ว', {type:'success', duration:1800});
   } catch (err) {
     console.error(err);
@@ -1138,7 +1178,7 @@ $('#btnMenu').addEventListener('click', () => {   // sidebar เลื่อน�
     if (it.on) { b.setAttribute('aria-current', 'page'); b.style.fontWeight = '700'; b.style.background = 'var(--gold-soft)'; }
     b.addEventListener('click', () => { api?.close(); it.run(); }); wrap.appendChild(b);
   });
-  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.26 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
+  window.RattanaUI?.drawer?.({ side: 'left', title: 'Rattana Sales Pulse', message: 'v3.28 · ติดตามยอดขายเซลล์', content: wrap, onOpen: a => api = a, actions: [] });
 });
 boot(false);
 setInterval(() => boot(false), 10 * 60 * 1000);   // อัปเดตเบื้องหลังทุก 10 นาที
