@@ -1,5 +1,5 @@
 /**
- * Rattana ลงทะเบียนร้านค้า v1.1 — รับข้อมูลจากฟอร์มแล้วเขียนลงชีท Customer
+ * Rattana ลงทะเบียนร้านค้า v1.2 — รับข้อมูลจากฟอร์มแล้วเขียนลงชีท Customer
  * เขียนตาม "ชื่อหัวคอลัมน์" แถวที่ 1 (ย้ายลำดับคอลัมน์ได้ ไม่พัง)
  * ติดตั้ง: ดู README-ติดตั้ง.md
  */
@@ -45,6 +45,9 @@ function doPost(e) {
     ].filter(Boolean).join(' ');
 
     const lineName = clean(d.lineDisplayName, 100);
+    // Location รูปแบบเดียวกับแอปเซลล์: "lat,lng" ทศนิยม 7 ตำแหน่ง
+    const loc = /^-?\d{1,3}\.\d+,-?\d{1,3}\.\d+$/.test(String(d.location || '')) ? String(d.location) : '';
+    const acc = loc && isFinite(+d.gpsAccuracy) && d.gpsAccuracy !== '' ? String(Math.round(+d.gpsAccuracy)) : '';
     const values = {
       'ชื่อร้านค้า': shopName,
       'ที่อยู่': clean(d.houseNo, 120),
@@ -52,6 +55,8 @@ function doPost(e) {
       'ต.,อ.,จ.': clean(area, 200),
       'รหัสไปรษณีย์': digits(d.zip).slice(0, 5),
       'เบอร์โทร': phone,
+      'Location': loc,
+      '_gpsAccuracy': acc,
       'ภพ.20': taxId,
       'หมายเหตุร้านค้า': clean(d.note, 1000),
       '_status': dup ? NEW_STATUS + ' (ภพ.20 ซ้ำ)' : NEW_STATUS,
@@ -79,7 +84,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return json({ ok: true, app: 'Rattana ลงทะเบียนร้านค้า', version: '1.1' });
+  return json({ ok: true, app: 'Rattana ลงทะเบียนร้านค้า', version: '1.2' });
 }
 
 function json(o) {
@@ -92,7 +97,7 @@ function setup() {
   if (!sh) throw new Error('ไม่พบชีท ' + SHEET_NAME);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(h => String(h).trim());
   const need = ['ชื่อร้านค้า', 'ที่อยู่', 'หมู่', 'ต.,อ.,จ.', 'รหัสไปรษณีย์', 'เบอร์โทร', 'ภพ.20',
-    'หมายเหตุร้านค้า', '_status', '_submittedBy', '_submittedAt', 'Line'];
+    'หมายเหตุร้านค้า', '_status', '_submittedBy', '_submittedAt', 'Line', 'Location', '_gpsAccuracy'];
   const missing = need.filter(n => headers.indexOf(n) < 0);
   Logger.log(missing.length ? 'ไม่พบคอลัมน์: ' + missing.join(', ') : 'พบคอลัมน์ครบ ✓');
 }
