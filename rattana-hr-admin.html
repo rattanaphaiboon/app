@@ -13,6 +13,7 @@
      ► ตัวเลขลงเวลาทั้งหมดอ่านจากแท็บ สรุปวัน / ลงเวลาAuto / การลาApp (สูตรที่ HR ใช้คิดเงินเดือน) — ไม่คำนวณซ้ำ
      ► เฉพาะ HR — ฝั่งเซิร์ฟเวอร์ตรวจสิทธิ์ทุกคำขออีกชั้น (hraDenied_) หน้านี้แค่ซ่อน/บอก
      ► ไม่มีความลับในไฟล์นี้ (URL/ID ชีทชุดเดียวกับที่อยู่ในแอปมือถืออยู่แล้ว)
+     ► v2.09 · 07/12/2026 — ตารางเวลารายคน: แถว "วันนี้" อ่านเวลาสแกนจาก CheckinLog ตรงๆ (ข้อมูลสด · ป้าย ● สด) — สรุปวันงดคำนวณช่วงคนแห่ เคย 'ไม่มีสแกน' ทั้งที่สแกน 07:58 แล้ว (67057 · surat 07/12)
      ► v2.08 · 02/12/2026 — ใบเตือน: ปุ่ม ＋ สร้างใบเตือน (HR ออกเอง · ช่องเดียวกับฟอร์มหัวหน้าในแอป · ติ๊กแจ้งพนักงานทันทีได้) — คู่ Apps Script 9.273 — surat 02/12
      ► v2.07 · 02/12/2026 — แก้บั๊ก v2.06: ปุ่มอนุมัติ/ไม่อนุมัติ/ถอน ในผลค้นจากทั้งหมด ชี้ใบตามลำดับในรายการที่แสดงอยู่ (เดิมอ่าน S.docs[i] = อาจเป็นใบอื่น) + อัปเดตสถานะใบเดียวกันในรายการหลัก · หน้าพนักงาน › เอกสาร ค้นจากทุกใบเมื่อเกิน 600
      ► v2.06 · 02/12/2026 — จัดการลางาน: ค้นหาตอนเอกสารเกิน 600 ใบ (ติ๊กทั้งปี) = ถามเซิร์ฟเวอร์ค้นจากทุกใบ (เดิมค้นแค่ 600 ใบล่าสุด → ใบเก่าไม่ขึ้น เช่น กชกร เดือน 10) — Apps Script 9.270 getLeaveDocs q — surat 02/12
@@ -440,7 +441,7 @@ const CFG = {
   api: 'https://script.google.com/macros/s/AKfycbzyZsYY9R3WAhy7LUiaIF_xPTK50vVgggrv6Ua5WYCdKOUHGNd_PjDcSojI39OSiRU/exec',
   usersSheetId: '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ', usersTab: 'Sheet1',
   attendanceSheetId: '1aywVdJ5-zw70__3BHjE3itjZotiubaRUAMjWOzgCAts',
-  ver: '2.08',
+  ver: '2.09',
 };
 const S = { token: '', exp: 0, u: null, users: [], ptt: [], byId: {}, period: null, hr: null, settings: null, holidays: null, locations: null,
             faces: null, docs: null, docsRange: '', view: 'dashboard', sub: '', emp: null, empTab: 'time', empDays: {}, shifts: {}, audit: {}, quotaAll: null, busy: {} };
@@ -2643,11 +2644,20 @@ async function shiftOf(e, dmyDate) {
 async function renderEmpTime(e, el) {
   if (!S.period) { el.innerHTML = '<div class="alert">ยังไม่มีงวด — ต้อง Apps Script 9.55</div>'; return; }
   // v1.97 surat 27/11 (ศึกษา HumanSoft: ยิงคำขอเล็กพร้อมกัน) — ตั้งค่า + วันของงวด + กะ PTT พร้อมกัน
-  const [, d] = await Promise.all([loadSettings(), S.empDays[e.empId] ? S.empDays[e.empId] : empDaysLoad_(e.empId), e.src === 'ptt' ? shiftOf(e, '').catch(() => null) : null]);
+  const tIso = todayIso(), inPer = S.period.fromIso <= tIso && tIso <= S.period.toIso;   // v2.09 วันนี้ = อ่านสแกนสด
+  const [, d, , live] = await Promise.all([loadSettings(), S.empDays[e.empId] ? S.empDays[e.empId] : empDaysLoad_(e.empId), e.src === 'ptt' ? shiftOf(e, '').catch(() => null) : null,
+    inPer ? api('getCheckinLog', { empId: e.empId, date: tIso.slice(8, 10) + '/' + tIso.slice(5, 7) + '/' + tIso.slice(0, 4), limit: 50 }).then(r => (r.logs || []).filter(l => String(l.empId) === String(e.empId))).catch(() => null) : null]);
+  const liveDay = live ? (() => {   // ตัดสแกนซ้อน ≤5 นาที · เข้า = แรก · ออก = สุดท้ายเมื่อจำนวนเป็นคู่ (กติกาเดียวกับสรุปวัน)
+    const ms = live.map(l => new Date(l.timestamp).getTime()).filter(isFinite).sort((a, b) => a - b), keep = [];
+    ms.forEach(t => { if (!keep.length || t - keep[keep.length - 1] > 300000) keep.push(t); });
+    const hhmm = t => { const x = new Date(t); return String(x.getHours()).padStart(2, '0') + ':' + String(x.getMinutes()).padStart(2, '0'); };
+    return { n: keep.length, in: keep.length ? hhmm(keep[0]) : '', out: keep.length >= 2 && keep.length % 2 === 0 ? hhmm(keep[keep.length - 1]) : '' };
+  })() : null;
   const st = S.settings || {}, start = hm2min(st.start_time || '08:00') || 480, end = hm2min(st.end_time || '17:00') || 1020, grace = parseInt(st.late_grace_minutes, 10) || 14;
   const bs = hm2min(st.break_start || '12:00') || 720, be = hm2min(st.break_end || '13:00') || 780, cap = (parseFloat(st.work_cap_hours) || 8) * 60;
   const shifts = e.src === 'ptt' ? await Promise.all((d.days || []).map(x => shiftOf(e, x.date))) : [];
   const rows = (d.days || []).map((x, i) => {
+    if (liveDay && x.iso === tIso) x = Object.assign({}, x, { in: liveDay.in, out: liveDay.out, issue: false, live: true, status: liveDay.n === 0 ? (/^วัน(อาทิตย์|นักขัตฯ)/.test(x.status) ? x.status : 'ยังไม่มีสแกน') : liveDay.n % 2 ? 'เข้างานแล้ว' : 'ลงเวลาครบ' });   // v2.09
     const sh = shifts[i]; const s0 = sh && hm2min(sh.start) != null ? hm2min(sh.start) : start, e0 = sh && hm2min(sh.end) != null ? hm2min(sh.end) : end;
     const tin = hm2min(x.in), tout = hm2min(x.out); let late = '', early = '', hrs = '';
     if (tin != null && tout != null) { let o = tout; if (o < tin) o += 1440; let w = Math.min(o, e0 + (e0 < s0 ? 1440 : 0)) - Math.max(tin, s0); if (tin < bs && o > be) w -= (be - bs); hrs = min2hm(Math.min(cap, Math.max(0, w))); }
@@ -2657,13 +2667,13 @@ async function renderEmpTime(e, el) {
     return `<tr style="${x.issue ? 'background:rgba(226,87,76,.05)' : ''}">
       <td class="l"><b>${dowTh(x.iso)} ${h(x.date)}</b><br><span class="sm muted">${off ? h(x.status) : x.holiday && x.holiday !== 'วันอาทิตย์' ? h(x.holiday) : 'วันทำงาน'}</span></td>
       <td class="l">${off && !x.in ? '<span class="muted">—</span>' : `<span>${sh ? h(sh.start + ' – ' + sh.end) : min2hm(s0) + ' – ' + min2hm(e0)}</span>`}${sh && sh.holiday ? `<br><span class="sm muted">หยุด: ${h(sh.holiday)}</span>` : ''}${hrs ? `<br><span class="sm muted">คำนวณได้ ${hrs} ชั่วโมง</span>` : ''}</td>
-      <td class="l">${x.in ? `(IN) <b>${h(x.in)}</b> → (OUT) ${x.out ? '<b>' + h(x.out) + '</b>' : '<span style="color:var(--bad)">ไม่มี</span>'}` : '<span class="muted">ไม่มีสแกน</span>'}</td>
+      <td class="l">${x.in ? `(IN) <b>${h(x.in)}</b> → (OUT) ${x.out ? '<b>' + h(x.out) + '</b>' : x.live ? '<span class="muted">ยังไม่ออก</span>' : '<span style="color:var(--bad)">ไม่มี</span>'}` : '<span class="muted">ไม่มีสแกน</span>'}${x.live ? ' <span class="pill ok" title="อ่านจาก CheckinLog ตอนเปิดหน้านี้ — ยังไม่ผ่านสรุปวัน">● สด</span>' : ''}</td>
       <td>${late ? `<span class="tag t-pending">สาย ${late}</span>` : ''}${early ? ` <span class="tag t-other">กลับก่อน ${early}</span>` : ''}</td>
       <td class="l">${x.leave ? h(x.leave) + (x.leaveH ? ` <span class="sm muted">${x.leaveH} ชม.</span>` : '') : ''}</td>
       <td>${stChip(x.status)}</td>
       <td><button class="pen" title="เพิ่ม / แก้ / ลบเวลาวันนี้" onclick="openFixPop_(this,'${h(e.empId)}','${x.iso}')">✎</button>${x.in ? `<button class="pen" title="รูปสแกน" onclick="openScanPhotos('${h(e.empId)}','${x.iso}')">📷</button>` : ''}</td></tr>`;
   });
-  el.innerHTML = fxNowBarHtml_() + `<div class="fl"><span class="sm muted">งวด ${h(S.period.from)} – ${h(S.period.to)} · สถานะจากแท็บ สรุปวัน · "สาย" คิดจากเวลาเข้างาน ${min2hm(start)} + ผ่อนผัน ${grace} นาที (ข้อมูลประกอบ ไม่ใช่ตัวเลขที่ใช้คิดเงิน)</span><span class="sp" style="flex:1"></span><button class="btn sm" onclick="S.empDays={};renderEmpPane()">⟳</button><button class="btn sm xls" onclick="xlsEmpTime('${h(e.empId)}')">EXCEL</button></div>
+  el.innerHTML = fxNowBarHtml_() + `<div class="fl"><span class="sm muted">งวด ${h(S.period.from)} – ${h(S.period.to)} · สถานะจากแท็บ สรุปวัน (วันนี้ = ● สด จาก CheckinLog) · "สาย" คิดจากเวลาเข้างาน ${min2hm(start)} + ผ่อนผัน ${grace} นาที (ข้อมูลประกอบ ไม่ใช่ตัวเลขที่ใช้คิดเงิน)</span><span class="sp" style="flex:1"></span><button class="btn sm" onclick="S.empDays={};renderEmpPane()">⟳</button><button class="btn sm xls" onclick="xlsEmpTime('${h(e.empId)}')">EXCEL</button></div>
     <div class="tw"><table><thead><tr><th class="l">วันที่</th><th class="l">กะการทำงาน</th><th class="l">เวลาทำงาน</th><th>มาสาย / กลับก่อน</th><th class="l">ลา</th><th>สถานะ</th><th></th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="7" class="empty">ไม่มีข้อมูลในงวดนี้ (คนนี้ยังไม่มีสแกนในชีทหลัก)</td></tr>'}</tbody></table></div>`;
 }
 function xlsEmpTime(id) { const d = S.empDays[id]; const e = empOf(id); if (!d) return; toXls('ตารางเวลา_' + id + '_' + S.period.fromIso, `ตารางเวลาการทำงาน ${e.name} (${id}) งวด ${S.period.from} – ${S.period.to}`, ['วันที่', 'วัน', 'IN', 'OUT', 'สถานะ', 'ประเภทการลา', 'ชม.ลา', 'วันหยุด'], d.days.map(x => [x.date, dowTh(x.iso), x.in, x.out, x.status, x.leave, x.leaveH, x.holiday])); }
