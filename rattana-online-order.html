@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Rattana Online Order v5.63</title>
+<title>Rattana Online Order v5.64</title>
 <link rel="icon" type="image/png" href="roo-logo-128.png">
 <link rel="apple-touch-icon" href="roo-logo.png">
 <meta name="apple-mobile-web-app-title" content="Rattana Order">
@@ -1639,7 +1639,7 @@ body.rt-app>.rt-toast-stack{z-index:1100}
 <header>
   <div class="brand">
     <div class="logo-box"><img class="logo-img" id="logoImg" alt=""><span class="logo-ring" id="logoRing"></span></div>
-    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v5.63</i></div>
+    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v5.64</i></div>
   </div>
   <div class="h-spacer"></div>
   <button class="icon-btn" id="btnRefresh" title="รีเฟรช" onclick="refreshData()">↻</button>
@@ -8142,7 +8142,7 @@ function _custKey(){ return currentCustomer ? (clean(currentCustomer.name||'')+'
 function clearShopScopedData(){
   try{
     _history=null; _historyShop=''; _histInflight=null; _histInflightShop='';
-    try{ _sumTab=''; }catch(e){}   /* v5.60 เปลี่ยนร้าน → แท็บสรุปกลับค่าเริ่มต้น */
+    try{ _sumTab=''; _shipLive={key:'',st:'',list:null,ts:0}; _shipGen++; }catch(e){}   /* v5.60 เปลี่ยนร้าน → แท็บสรุปกลับค่าเริ่มต้น · v5.64 ล้างสถานะสินค้าสด */
     _bought=null; _boughtShop=''; _boughtInflight=null; _boughtInflightShop='';
     _dreco=null; _drecoAmphoe=''; _drecoInflight=null;
     _sumData=null; _sumTs=0; _sumShop=''; _sumInflight=null; _sumInflightKey=''; _sumGen++;
@@ -8181,6 +8181,7 @@ async function loadSummary(opts){
       if(r===null){ if(_sumActive() && !_sumData) box.innerHTML='<div class="sum-empty">⚠️ โหลดช้าหรือไม่สำเร็จ<br><button class="rt-btn rt-btn-glass rt-btn-sm" style="margin-top:10px" onclick="loadSummary({force:true})">🔄 ลองใหม่</button></div>'; return; }
       _sumData=(r&&r.ok)?{ pending:(r.pending||[]), days:(r.days||[]), ship:(Array.isArray(r.ship)?r.ship:null) }:{ pending:[], days:[] };   /* v5.62: เดิมตัด r.ship ทิ้ง = แท็บสถานะสินค้าไม่เคยขึ้นตั้งแต่ v5.60 */ _sumTs=Date.now();
       if(_sumActive()) renderSummary();
+      if(r&&r.ok) loadShipLive(r, k0, !!opts.force);   /* 🚚 v5.64 สถานะสินค้าอ่านสด (แยกคำขอ ไม่ถ่วงหน้าสรุป) */
     }catch(e){ if(g===_sumGen && _sumActive() && !_sumData) box.innerHTML='<div class="sum-empty">โหลดไม่สำเร็จ<br><button class="rt-btn rt-btn-glass rt-btn-sm" style="margin-top:10px" onclick="loadSummary({force:true})">🔄 ลองใหม่</button></div>'; }
     finally{ if(_sumInflight===p){ _sumInflight=null; _sumInflightKey=''; } }
   })();
@@ -8324,6 +8325,28 @@ function osBillRow(b,pend){
    ขั้น เปิดบิล → เตรียมสินค้า → ส่งสินค้า → สำเร็จ · 1 ใบคุม = 1 การ์ด 1 สถานะ (k='T|ใบคุม') · ยังไม่เข้าใบคุม = รวมการ์ดเดียว (k='W')
    ไม่มีเวลาคาดว่าจะถึง · ส่งสำเร็จโชว์แค่วันนั้น · d.ship=null (หลังบ้านเก่า/ยังไม่มีแคช) = ไม่มีแท็บ เหมือนเดิม */
 let _sumTab='';
+/* 🚚 v5.64 (Surat 07/12 "อ่านข้อมูลปกติแบบคนอื่นไม่ได้หรอ") — สถานะสินค้าอ่านสดเฉพาะร้านนี้ (.gs v2.90 action=shipFor)
+   เดิมรอดัชนีรวมที่ตัวตั้งเวลาสร้างทุก 10 นาที → ตัวตั้งเวลาไม่วิ่ง = แท็บหาย · ตอนนี้: d.ship จาก shopOrders (ถ้ามี) โชว์ก่อน แล้วของสดมาทับ
+   อ่านสดไม่ได้ = ใช้ของเดิม/ซ่อนแท็บ ไม่กระทบใบสั่งซื้อย้อนหลัง */
+let _shipLive={key:'',st:'',list:null,ts:0}, _shipGen=0;
+function shipCodesFrom(r){
+  const s=new Set(), c=clean((currentCustomer&&currentCustomer.shopCode)||''); if(c) s.add(c.replace(/\.0$/,''));
+  const bs=[...(r.pending||[]), ...(r.days||[]).flatMap(d=>d.bills||[])];
+  bs.forEach(b=>(b.items||[]).forEach(it=>{ const x=clean(String(it.code||'')).replace(/\.0$/,''); if(x) s.add(x); }));
+  return [...s].slice(0,10);
+}
+async function loadShipLive(r, k0, force){
+  const codes=shipCodesFrom(r);
+  if(!codes.length){ if(_shipLive.key!==k0) _shipLive={key:k0,st:'none',list:null,ts:0}; return; }
+  if(_shipLive.key===k0 && (_shipLive.st==='load' || (!force && _shipLive.st==='ok' && Date.now()-_shipLive.ts<60000))) return;   // กำลังโหลดอยู่ = รอผลเดิม ไม่ยิงซ้ำ
+  const g=++_shipGen;
+  _shipLive = _shipLive.key===k0 ? Object.assign({}, _shipLive, {st:'load'}) : {key:k0,st:'load',list:null,ts:0};
+  if(_sumActive()) renderSummary();
+  const x=await jsonpGet({ action:'shipFor', codes:codes.join(',') }, 40000);
+  if(g!==_shipGen || _custKey()!==k0) return;                      // สลับร้าน/มีคำขอใหม่กว่า → ทิ้ง
+  _shipLive = (x && x.ok && Array.isArray(x.ship)) ? {key:k0,st:'ok',list:x.ship,ts:Date.now()} : Object.assign({}, _shipLive, {st:'err'});
+  if(_sumActive()) renderSummary();
+}
 const ssSvg=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const SS_IC={1:ssSvg('<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h7M9 16h5"/>'),
  2:ssSvg('<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'),
@@ -8369,8 +8392,15 @@ function renderSummary(){
   const days=Array.isArray(d.days)?d.days:(Array.isArray(d)?d:[]);      /* รองรับรูปแบบเก่า (แค่ days) */
   /* 🚚 v5.60 สวิตช์ 2 แท็บ: สถานะสินค้า / ใบสั่งซื้อย้อนหลัง (หลังบ้านยังไม่ส่ง d.ship = หน้าเดิม) */
   let top='';
-  if(Array.isArray(d.ship)){
-    const R=ssRounds(d.ship), na=R.filter(p=>p.s!==4).length;
+  const sl=(_shipLive.key===_custKey())?_shipLive:null;
+  const shipArr=(sl&&Array.isArray(sl.list))?sl.list:(Array.isArray(d.ship)?d.ship:null);
+  if(!shipArr && sl && sl.st==='load'){   /* 🚚 v5.64 กำลังอ่านสด ยังไม่มีของเดิม */
+    const onSt=!_sumTab||_sumTab==='st';
+    top=`<div class="ss-seg"><button class="${onSt?'on':''}" onclick="setSumTab('st')">สถานะสินค้า</button><button class="${onSt?'':'on'}" onclick="setSumTab('hi')">ใบสั่งซื้อย้อนหลัง</button></div>`;
+    if(onSt){ box.innerHTML=top+'<div class="sum-load">⏳ กำลังเช็คสถานะสินค้า…</div>'; return; }
+  }
+  if(shipArr){
+    const R=ssRounds(shipArr), na=R.filter(p=>p.s!==4).length;
     if(!_sumTab) _sumTab=R.length?'st':'hi';
     top=`<div class="ss-seg"><button class="${_sumTab==='st'?'on':''}" onclick="setSumTab('st')">สถานะสินค้า${na?`<b>${na}</b>`:''}</button><button class="${_sumTab==='hi'?'on':''}" onclick="setSumTab('hi')">ใบสั่งซื้อย้อนหลัง</button></div>`;
     if(_sumTab==='st'){ box.innerHTML=top+ssHtml(R); return; }
