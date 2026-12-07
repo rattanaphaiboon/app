@@ -1,4 +1,4 @@
-// Rattana 7 วันแรก — หลังบ้าน (Google Apps Script) v3.1
+// Rattana 7 วันแรก — หลังบ้าน (Google Apps Script) v3.2
 // พนักงานใหม่ลงทะเบียนด้วยเบอร์โทร (+รูปหน้า) → 7 วันแรก ทำวันละ 2 ครั้ง ต้องอยู่ในพิกัดที่ทำงานเท่านั้น
 //   เช้า  = เช็คอินเข้างานอย่างเดียว                              → แท็บ "เข้า-ออกงาน" (ประเภท = เข้างาน)
 //   เย็น  = ชื่อพี่เลี้ยง/คนที่ไปด้วย + ตอบคำถาม + เช็คเอาท์        → แท็บ "เข้า-ออกงาน" (ประเภท = เลิกงาน) + แท็บ "คำตอบ"
@@ -10,7 +10,8 @@
 //  2. เลือกฟังก์ชัน setupSheet ▸ Run (ถ้าขอสิทธิ์เพิ่ม — กดอนุญาต) → Execution log ต้องขึ้น "พร้อมใช้งาน" + จำนวนจุดพิกัด
 //  3. Deploy ▸ Manage deployments ▸ ✏️ ▸ Version: New version ▸ Deploy   (URL เดิม ไม่ต้องส่งใหม่)
 //     ครั้งแรก: Deploy ▸ New deployment ▸ Web app ▸ Execute as: Me / Who has access: Anyone (ทุกคน)
-//  เช็คว่าติดแล้ว: เปิด URL ต่อท้าย ?action=ping → ต้องเห็น "version":"3.1"
+//  เช็คว่าติดแล้ว: เปิด URL ต่อท้าย ?action=ping → ต้องเห็น "version":"3.2"
+//  v3.2 พนักงานทำครบ 7 วัน (เข้า+เลิกงานครบทุกวัน) → อีเมลสรุปภาพรวม 7 วันถึง ALERT_EMAILS คนละครั้ง · คนที่ครบไปแล้ว: Run sendDone7All
 //  v3.1 ครั้งแรกหลังอัปเดต ระบบเติม 0 หน้าเบอร์โทรที่หายไปในชีตให้เอง (แท็บ ลงทะเบียน / เข้า-ออกงาน / คำตอบ) + ตั้งคอลัมน์เบอร์เป็นข้อความ
 //  v3.0 ไม่บังคับพิกัดแล้ว — บันทึกได้ทุกที่ ช่อง "ผล" ลงว่า อยู่ในพิกัด / นอกพิกัด / ไม่มีพิกัด (เปิด GPS ไม่ได้)
 //  v2.9 แก้ชีตตัด 0 หน้าเบอร์โทร (0891234567 → 891234567) ทำให้ล็อกอินด้วยเบอร์ไม่เจอ → อ่านเบอร์เติม 0 คืน + บันทึกเบอร์/วันที่/เวลาเป็นข้อความ
@@ -22,7 +23,7 @@
 //    ALERT_EMAILS = hr@rattanaphaiboon.com, …  ← อีเมลเตือนทันทีเมื่อน้องใหม่ "เสี่ยงสูง" + สรุปรายวัน (ถ้าเปิด)
 //  สรุปรายวัน (ไม่บังคับ): Run setupDailyTrigger ครั้งเดียว → 10.00 น. คนที่ยังไม่เช็คอินเข้างาน · 19.00 น. คนที่ยังไม่เช็คเอาท์
 
-var VERSION = '3.1';
+var VERSION = '3.2';
 var AREA = { in: 'อยู่ในพิกัด', out: 'นอกพิกัด', none: 'ไม่มีพิกัด' };
 var REG_SHEET_ID = '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ';    // ทะเบียนพนักงาน — ใช้ตรวจสิทธิ์ล็อกอินของ HR เท่านั้น
 var STRUCT_SHEET_ID = '1tkJoaZj72MG9HIOkd-uM_Tvng-l2uqH61jUwqqiRTMI'; // ชีต "โครงสร้าง" — พิกัด/รัศมีที่ทำงาน + ตำแหน่งงาน
@@ -231,6 +232,7 @@ function allAtt_() {
 }
 function checkinsOf_(id) { return allAtt_().filter(function (c) { return c.id === id; }); }
 function cellHm_(v) {
+  if (typeof v === 'string' && /^\d{1,2}(\.\d{1,2})?$/.test(v.trim())) v = Number(v);   // "17" / "7.5" (ชีตตัด 0 ท้าย)
   if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Bangkok', 'HH.mm');
   if (typeof v === 'number' && v >= 0 && v < 24) {   // 08.10 ถูกแปลงเป็นเลข 8.1
     var h = Math.floor(v), mi = Math.round((v - h) * 100);
@@ -372,6 +374,7 @@ function attend_(p, type) {
                  sv.comment + (sv.topics ? '\n[สอนเรื่อง] ' + sv.topics : '') + (sv.learn ? '\n[อยากเรียนรู้เพิ่ม] ' + sv.learn : ''), sv.risk, respId);
     } catch (e) { /* ส่งเมลไม่ได้ ไม่กระทบการบันทึก */ }
   }
+  try { checkDone7_(g.id); } catch (e) { /* ครบ 7 วัน → อีเมลสรุปถึง HR */ }
   styleOnce_();
   return { ok: true, inside: true, area: area, type: type, time: time, dist: dist, acc: acc, site: site,
            risk: sv ? sv.risk : '', me: me_(f) };
@@ -408,6 +411,122 @@ function alertRisk_(g, day, round, taught, teachers, ready, stay, helps, comment
     'เปิดดูในระบบ: ' + APP_URL + '\nรหัสรายการ: ' + id;
   MailApp.sendEmail({ to: to, subject: '[7 วันแรก] 🔴 น้องใหม่เสี่ยงลาออก — ' + g.name + ' · ' + (PROV[g.w] || ''), body: body, name: 'Rattana 7 วันแรก' });
 }
+
+// ───────────────────────── v3.2 ครบ 7 วัน → อีเมลสรุปภาพรวมถึง HR (ALERT_EMAILS) ─────────────────────────
+// ครบ = ทั้ง 7 วันประเมินมีทั้งเข้างานและเลิกงาน (ตอบคำถามแล้ว) · ส่งคนละครั้งเดียว (จำใน Script Properties D7_<รหัส>)
+// ส่งทันทีตอนบันทึกรายการสุดท้าย + เช็คซ้ำตอน dailyDigest 19.00 น. · ส่งย้อนหลังคนที่ครบไปแล้ว: Run sendDone7All
+function done7Data_(g, chks, resp) {
+  var ds = trackDates_(g.start);
+  if (ds.length < TRACK_DAYS) return null;
+  var mine = chks.filter(function (c) { return c.id === g.id && c.ok; });
+  var ans = resp.filter(function (r) { return r.code === g.id; });
+  var days = ds.map(function (d, k) {
+    var cin = mine.filter(function (c) { return c.type === 'in' && c.date === d; })[0] || null;
+    var cout = mine.filter(function (c) { return c.type === 'out' && c.date === d; })[0] || null;
+    var a = ans.filter(function (r) { return (r.date || '') === d || (!r.date && r.day === k + 1); }).pop() || null;
+    return { i: k + 1, date: d, cin: cin, cout: cout, a: a };
+  });
+  if (days.some(function (x) { return !x.cin || !x.cout; })) return null;
+  return { g: g, days: days, end: ds[ds.length - 1] };
+}
+function done7Sum_(D) {
+  var A = D.days.map(function (x) { return x.a; }).filter(Boolean);
+  var avg = function (k) { var v = A.map(function (a) { return a[k]; }).filter(Number); return v.length ? v.reduce(function (s, n) { return s + n; }, 0) / v.length : 0; };
+  var cnt = function (f) { return D.days.filter(f).length; };
+  var tc = { full: 0, part: 0, none: 0 }; A.forEach(function (a) { if (tc[a.taught] !== undefined) tc[a.taught]++; });
+  var men = {}; D.days.forEach(function (x) { (x.cout.mentors || []).forEach(function (n) { men[n] = (men[n] || 0) + 1; }); });
+  var uniq = function (arr) { var o = {}; arr.forEach(function (s) { String(s || '').split(/\s*,\s*/).forEach(function (t) { t = clean_(t); if (t) o[t] = (o[t] || 0) + 1; }); });
+    return Object.keys(o).sort(function (a, b) { return o[b] - o[a]; }).map(function (t) { return t + (o[t] > 1 ? ' ×' + o[t] : ''); }); };
+  var last = A.slice(-3), S = {
+    ready: avg('ready'), stay: avg('stay'), tc: tc,
+    mentors: Object.keys(men).sort(function (a, b) { return men[b] - men[a]; }).map(function (n) { return n + ' (' + men[n] + ' วัน)'; }),
+    topics: uniq(A.map(function (a) { return a.topics; })), learn: uniq(A.map(function (a) { return a.learn; })),
+    helps: uniq(A.map(function (a) { return a.helps.join(', '); })),
+    comments: A.filter(function (a) { return clean_(a.comment); }).map(function (a) { return 'วันที่ ' + a.day + ': ' + clean_(a.comment); }),
+    outArea: cnt(function (x) { return x.cin.area === 'out' || x.cout.area === 'out'; }),
+    late: cnt(function (x) { return x.cin.mode === 'fix' || x.cout.mode === 'fix'; }),
+    readyFirst: A.length ? A[0].ready : 0, readyLast: A.length ? A[A.length - 1].ready : 0,
+    stayLast: A.length ? A[A.length - 1].stay : 0, reasons: []
+  };
+  var R = S.reasons, level = 'green';
+  if (last.some(function (a) { return a.stay <= 2; })) { R.push('ช่วง 3 วันหลังเคยตอบว่า "อยากลาออก/ไม่แน่ใจ"'); level = 'red'; }
+  if (tc.none >= 3) { R.push('ไม่มีใครสอนงาน ' + tc.none + ' วัน'); level = 'red'; }
+  if (S.stay && S.stay < 3) { R.push('ความรู้สึกต่องานเฉลี่ย ' + S.stay.toFixed(1) + '/5'); level = 'red'; }
+  var y = function (t) { R.push(t); if (level === 'green') level = 'yellow'; };
+  if (S.ready && S.ready < 3.5) y('ยังทำงานเองได้ไม่คล่อง (เฉลี่ย ' + S.ready.toFixed(1) + '/5)');
+  if (tc.part + tc.none >= 3 && tc.none < 3) y('สอนงานยังไม่ครบ ' + (tc.part + tc.none) + ' วัน');
+  if (S.helps.length) y('ขอให้ HR ช่วยเรื่อง: ' + S.helps.join(', '));
+  if (S.outArea >= 3) y('บันทึกนอกพิกัด ' + S.outArea + ' วัน');
+  if (S.late >= 3) y('ทำย้อนหลัง ' + S.late + ' วัน');
+  var me1 = clean_(D.g.name).split(' ')[0];
+  if (me1 && S.mentors.some(function (m) { return m.indexOf(me1) === 0; })) y('ใส่ชื่อตัวเองเป็นพี่เลี้ยง — ควรถามว่าใครสอนงานจริง');
+  S.level = level;
+  S.verdict = { green: '🟢 ภาพรวมดี — พร้อมรันรหัสพนักงาน', yellow: '🟡 ผ่าน แต่ควรติดตามต่อ', red: '🔴 ควรคุยกับพนักงาน/หัวหน้างานก่อนรันรหัส' }[level];
+  return S;
+}
+function done7Html_(D, S) {
+  var g = D.g, e = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var th = function (d) { var a = d.split('-'); return +a[2] + '/' + +a[1] + '/' + (+a[0] + 543); };
+  var FACE = ['', '😰', '😟', '😐', '🙂', '💪'], FEEL = ['', '😢', '😕', '😐', '🙂', '😍'], TI = { full: '✅', part: '🟡', none: '❌' };
+  var col = { green: '#1e8449', yellow: '#b7950b', red: '#c0392b' }[S.level], bg = { green: '#eafaf1', yellow: '#fef9e7', red: '#fdedec' }[S.level];
+  var row = function (k, v) { return v ? '<tr><td style="padding:6px 10px;color:#5d6d7e;white-space:nowrap;vertical-align:top">' + k + '</td><td style="padding:6px 10px">' + v + '</td></tr>' : ''; };
+  var td = 'style="padding:6px 8px;border-bottom:1px solid #eee;text-align:center"';
+  var days = D.days.map(function (x) {
+    var a = x.a || {}, flag = function (c) { return c.area === 'out' ? ' <span style="color:#c0392b">นอกพิกัด</span>' : '' + (c.mode === 'fix' ? ' ✎' : ''); };
+    return '<tr><td ' + td + '><b>' + x.i + '</b><br><span style="color:#888;font-size:12px">' + th(x.date) + '</span></td>' +
+      '<td ' + td + '>' + e(x.cin.time) + flag(x.cin) + '<br>' + e(x.cout.time) + flag(x.cout) + '</td>' +
+      '<td ' + td + '>' + (TI[a.taught] || '—') + '</td>' +
+      '<td ' + td + '>' + (a.ready ? FACE[a.ready] + ' ' + a.ready : '—') + '</td>' +
+      '<td ' + td + '>' + (a.stay ? FEEL[a.stay] + ' ' + a.stay : '—') + '</td>' +
+      '<td style="padding:6px 8px;border-bottom:1px solid #eee;font-size:13px">' + e((x.cout.mentors || []).join(', ')) + '</td></tr>';
+  }).join('');
+  var trend = S.readyFirst && S.readyLast ? ' (วันแรก ' + S.readyFirst + ' → วันสุดท้าย ' + S.readyLast + (S.readyLast > S.readyFirst ? ' ⬆️' : S.readyLast < S.readyFirst ? ' ⬇️' : '') + ')' : '';
+  return '<div style="font-family:Sarabun,Tahoma,sans-serif;max-width:640px;margin:auto;color:#1c2833;font-size:15px">' +
+    '<div style="background:#0d1b3e;color:#fff;padding:18px 20px;border-radius:12px 12px 0 0"><div style="color:#c9a84c;font-weight:bold;font-size:13px">RATTANA 7 วันแรก</div>' +
+    '<div style="font-size:21px;font-weight:bold;margin-top:4px">🎉 ' + e(g.name) + ' ทำครบ 7 วันแล้ว</div>' +
+    '<div style="opacity:.85;margin-top:2px">' + e(g.pos) + ' · ' + e(PROV[g.w] || '') + ' · ' + th(D.days[0].date) + ' – ' + th(D.end) + '</div></div>' +
+    '<div style="background:' + bg + ';border-left:5px solid ' + col + ';padding:14px 18px"><div style="font-size:18px;font-weight:bold;color:' + col + '">' + S.verdict + '</div>' +
+    (S.reasons.length ? '<ul style="margin:8px 0 0;padding-left:20px">' + S.reasons.map(function (r) { return '<li>' + e(r) + '</li>'; }).join('') + '</ul>' : '<div style="margin-top:6px">มาทำงานครบ มีคนสอนงาน และรู้สึกดีกับงาน</div>') + '</div>' +
+    '<div style="border:1px solid #e5e8e8;border-top:0;padding:8px 10px 14px;border-radius:0 0 12px 12px">' +
+    '<h3 style="margin:12px 10px 4px;font-size:16px">📊 ภาพรวม 7 วัน</h3><table style="border-collapse:collapse;width:100%">' +
+    row('มาทำงาน', '7/7 วัน' + (S.late ? ' · ทำย้อนหลัง ' + S.late + ' วัน' : '') + (S.outArea ? ' · นอกพิกัด ' + S.outArea + ' วัน' : '')) +
+    row('การสอนงาน', '✅ สอนแล้วเข้าใจ ' + S.tc.full + ' วัน · 🟡 สอนบ้าง ' + S.tc.part + ' วัน · ❌ ไม่มีใครสอน ' + S.tc.none + ' วัน') +
+    row('พี่เลี้ยง', e(S.mentors.join(', '))) +
+    row('ทำงานเองได้', S.ready ? '<b>' + S.ready.toFixed(1) + '/5</b>' + trend : '') +
+    row('ความรู้สึกต่องาน', S.stay ? '<b>' + S.stay.toFixed(1) + '/5</b> (วันสุดท้าย ' + FEEL[S.stayLast] + ' ' + S.stayLast + ')' : '') +
+    row('ได้เรียนเรื่อง', e(S.topics.join(', '))) +
+    row('อยากเรียนเพิ่ม', e(S.learn.join(', '))) +
+    row('ขอให้ HR ช่วย', e(S.helps.join(', ')) || 'ไม่มี 👌') +
+    row('ความคิดเห็น', S.comments.map(e).join('<br>')) +
+    row('โทร', '<a href="tel:' + e(g.phone) + '">' + e(g.phone) + '</a>') + '</table>' +
+    '<h3 style="margin:16px 10px 4px;font-size:16px">📅 รายวัน</h3><table style="border-collapse:collapse;width:100%;font-size:14px">' +
+    '<tr style="background:#f4f6f7"><th ' + td + '>วันที่</th><th ' + td + '>เข้า / ออก</th><th ' + td + '>สอน</th><th ' + td + '>ทำเองได้</th><th ' + td + '>ความรู้สึก</th><th ' + td + '>พี่เลี้ยง</th></tr>' + days + '</table>' +
+    '<div style="margin:18px 10px 4px;padding:12px 14px;background:#fef9e7;border-radius:10px">📌 พนักงานได้รับแจ้งในแอปแล้วว่า <b>ให้ติดต่อ HR เพื่อขอรันรหัสพนักงาน</b></div>' +
+    '<div style="text-align:center;margin-top:14px"><a href="' + APP_URL + '" style="background:#c9a84c;color:#0d1b3e;padding:10px 22px;border-radius:8px;text-decoration:none;font-weight:bold">เปิดหน้า HR</a></div></div>' +
+    '<div style="text-align:center;color:#999;font-size:12px;margin-top:10px">Rattana 7 วันแรก · ข้อมูลคำตอบเป็นความลับ เฉพาะฝ่ายบุคคล</div></div>';
+}
+function done7Mail_(D, to) {
+  var S = done7Sum_(D), g = D.g;
+  MailApp.sendEmail({ to: to, name: 'Rattana 7 วันแรก', htmlBody: done7Html_(D, S),
+    subject: '[7 วันแรก] ' + { green: '🟢', yellow: '🟡', red: '🔴' }[S.level] + ' ครบ 7 วัน — ' + g.name + ' · ' + g.pos + ' · ' + (PROV[g.w] || ''),
+    body: g.name + ' ทำครบ 7 วันแล้ว\n' + S.verdict + '\n' + S.reasons.join('\n') + '\n\nดูในระบบ: ' + APP_URL });
+}
+// เช็คทุกคน (หรือเฉพาะ id) ว่าครบ 7 วันแล้วยังไม่เคยส่ง → ส่งอีเมลสรุป · คืนจำนวนที่ส่ง
+function checkDone7_(onlyId, force) {
+  var to = PropertiesService.getScriptProperties().getProperty('ALERT_EMAILS');
+  if (!to) return 0;
+  var pr = PropertiesService.getScriptProperties(), d = list_(), n = 0;
+  d.regs.forEach(function (g) {
+    if (onlyId && g.id !== onlyId) return;
+    if (!force && pr.getProperty('D7_' + g.id)) return;
+    var D = done7Data_(g, d.checkins, d.rows);
+    if (!D) return;
+    done7Mail_(D, to); pr.setProperty('D7_' + g.id, ymd_(new Date())); n++;
+  });
+  return n;
+}
+// Run เองจาก editor: ส่งสรุปของทุกคนที่ครบ 7 วันแล้ว (ที่ยังไม่เคยส่ง)
+function sendDone7All() { Logger.log('ส่งอีเมลสรุปครบ 7 วัน ' + checkDone7_('', false) + ' คน'); }
 
 // ───────────────────────── หน้า HR (ล็อกอิน Google) ─────────────────────────
 function getRegistry_() {
@@ -555,6 +674,7 @@ function positions_() {
 function dailyDigest() {
   var to = PropertiesService.getScriptProperties().getProperty('ALERT_EMAILS');
   if (!to) return;
+  try { checkDone7_(); } catch (e) {}   // เผื่อคนที่ครบ 7 วันแล้วอีเมลยังไม่ออก
   // ก่อนเที่ยง = ใครยังไม่เช็คอินเข้างาน · บ่าย/เย็น = ใครยังไม่เช็คเอาท์ (ตอบคำถาม)
   var d = list_(), today = d.today, type = +Utilities.formatDate(new Date(), 'Asia/Bangkok', 'H') < 12 ? 'in' : 'out', lines = [];
   var label = type === 'in' ? 'ยังไม่เช็คอินเข้างาน' : 'ยังไม่ตอบคำถาม + เช็คเอาท์ (ทำเช้าพรุ่งนี้ได้)';
