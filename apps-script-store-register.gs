@@ -1,5 +1,5 @@
 /**
- * Rattana ลงทะเบียนร้านค้า v1.2 — รับข้อมูลจากฟอร์มแล้วเขียนลงชีท Customer
+ * Rattana ลงทะเบียนร้านค้า v1.3 — รับข้อมูลจากฟอร์มแล้วเขียนลงชีท Customer
  * เขียนตาม "ชื่อหัวคอลัมน์" แถวที่ 1 (ย้ายลำดับคอลัมน์ได้ ไม่พัง)
  * ติดตั้ง: ดู README-ติดตั้ง.md
  */
@@ -37,12 +37,8 @@ function doPost(e) {
     const dup = taxIdx >= 0 && lastRow > 1 &&
       sh.getRange(2, taxIdx + 1, lastRow - 1, 1).getDisplayValues().some(r => digits(r[0]) === taxId);
 
-    const bkk = d.province === 'กรุงเทพมหานคร';
-    const area = [
-      d.tambon && (bkk ? 'แขวง' : 'ต.') + d.tambon,
-      d.amphoe && (bkk ? 'เขต' : 'อ.') + d.amphoe,
-      d.province && (bkk ? d.province : 'จ.' + d.province),
-    ].filter(Boolean).join(' ');
+    // ต.,อ.,จ. แบบ "ท่าคา,อัมพวา,สมุทรสงคราม" (ไม่มีคำนำหน้า คั่นด้วยจุลภาค)
+    const area = [d.tambon, d.amphoe, d.province].map(v => String(v || '').trim()).filter(Boolean).join(',');
 
     const lineName = clean(d.lineDisplayName, 100);
     // Location รูปแบบเดียวกับแอปเซลล์: "lat,lng" ทศนิยม 7 ตำแหน่ง
@@ -84,7 +80,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return json({ ok: true, app: 'Rattana ลงทะเบียนร้านค้า', version: '1.2' });
+  return json({ ok: true, app: 'Rattana ลงทะเบียนร้านค้า', version: '1.3' });
 }
 
 function json(o) {
