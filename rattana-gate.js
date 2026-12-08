@@ -11,10 +11,11 @@
      ช่องว่าง = ไม่จำกัด (เหมือนเดิม) · ใส่ไว้ = เปิดแอปอื่นจะบังจอ พากลับแอปที่เข้าได้ · Hub กับ Ticket เข้าได้เสมอ
      ต่อหลังบ้านไม่ได้ = ใช้ผลครั้งก่อน ถ้าไม่เคยมี = ไม่บัง · Hub เรียก RattanaGate.allows(url) ซ่อนการ์ด
    · v1.6 ล็อกรายแอปจากชีต Hub แท็บ List: min_role (Role ขั้นต่ำ) · allowed_depts (แผนกที่เข้าได้) · เปิดลิงก์ตรงก็บัง
+     v1.7 ใส่ทั้งสองช่อง = Role ถึง หรือ แผนกตรง อย่างใดอย่างหนึ่งเข้าได้
      อีเมลไม่อยู่ใน Users Sheet / แอปที่ไม่ได้ตั้งไว้ = ไม่บัง */
 (function () {
   if (window.RattanaGate) return;
-  var VER = 'v1.6';   /* v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
+  var VER = 'v1.7';   /* v1.7 ใส่ทั้ง min_role และ allowed_depts = ผ่านข้อใดข้อหนึ่งก็เข้าได้ (Surat 2026-12-08) · v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
   var API = 'https://script.google.com/macros/s/AKfycby84X40inD9qNolqDB2M-iIC4MufFMD5VQAubf_iwZGb77FRWRx-ij04xzIx5DCP32_hQ/exec';
   var OA = 'https://line.me/R/ti/p/@869ayfup', KEY = 'rattana_gate_v3', busy = false, last = '', queued = null, blockedFor = '', gateEl = null, cssEl = null;
   function ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -56,9 +57,10 @@
     if (ALWAYS.indexOf(n) >= 0) return '';
     if (myApps && myApps.length && myApps.indexOf(n) < 0) return 'app';
     var r = me.role && me.rules ? me.rules[n] : null;
-    if (r) {
-      if (r.r && me.role < r.r) return 'role';
-      if (r.d && r.d.length && !me.depts.some(function (d) { return r.d.indexOf(d) >= 0; })) return 'role';
+    if (r) {   /* v1.7 ใส่ช่องเดียว = ต้องผ่านช่องนั้น · ใส่ทั้งสอง = Role ถึง หรือ แผนกตรง */
+      var hasR = !!r.r, hasD = !!(r.d && r.d.length);
+      var okR = hasR && me.role >= r.r, okD = hasD && me.depts.some(function (d) { return r.d.indexOf(d) >= 0; });
+      if ((hasR || hasD) && !okR && !okD) return 'role';
     }
     return '';
   }
@@ -105,12 +107,12 @@
       var esc2 = function (t) { return String(t).replace(/[<>&"]/g, ''); };
       var rr = (me.rules && me.rules[pageName()]) || {}, need = [];
       if (rr.r) need.push('Role ' + rr.r + ' ขึ้นไป');
-      if (rr.d && rr.d.length) need.push('แผนก ' + rr.d.join(', '));
+      if (rr.d && rr.d.length) need.push('แผนก' + rr.d.join(', '));
       d.innerHTML = '<div class="g-card">' +
         '<img class="g-logo" src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-logo-navy.png" alt="RATTANA" onerror="this.style.display=\'none\'">' +
         '<div class="g-badge"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>' +
         '<h2 id="rtGateT">แอปนี้ไม่ได้เปิดให้บัญชีนี้</h2>' +
-        '<p class="g-sub">แอปนี้ใช้ได้เฉพาะ ' + esc2(need.join(' · ') || 'บางตำแหน่ง') + '<br>ถ้าต้องใช้งาน ติดต่อหัวหน้างานหรือฝ่ายพัฒนาธุรกิจ</p>' +
+        '<p class="g-sub">แอปนี้ใช้ได้เฉพาะ ' + esc2(need.join(' หรือ ') || 'บางตำแหน่ง') + '<br>ถ้าต้องใช้งาน ติดต่อหัวหน้างานหรือฝ่ายพัฒนาธุรกิจ</p>' +
         '<a class="g-btn g-gold" href="' + APP_BASE + 'rattana-hub.html">กลับหน้า Hub</a>' +
         '<button type="button" class="g-btn g-glass" id="rtGateRe">ตรวจอีกครั้ง</button>' +
         '<div class="g-msg" id="rtGateMsg">บัญชี ' + esc2(e) + ' · Role ' + (me.role || '-') + ' · ด่าน ' + VER + '</div></div>';
