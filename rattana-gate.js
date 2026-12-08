@@ -9,12 +9,14 @@
    · ห้ามใส่ในแอปที่คนนอกใช้ (ROO, SupplyLink, Pre-Book, SMR Service Desk) และหน้า Ticket (ที่กรอกฟอร์ม)
    · v1.5 ล็อกแอปรายคน (Surat 2026-12-08): Users Sheet คอลัมน์ "แอปที่เข้าได้" ใส่ชื่อไฟล์แอป คั่นด้วยจุลภาค (เช่น rattana-sales-app, rattana-sales)
      ช่องว่าง = ไม่จำกัด (เหมือนเดิม) · ใส่ไว้ = เปิดแอปอื่นจะบังจอ พากลับแอปที่เข้าได้ · Hub กับ Ticket เข้าได้เสมอ
-     ต่อหลังบ้านไม่ได้ = ใช้ผลครั้งก่อน ถ้าไม่เคยมี = ไม่บัง · Hub เรียก RattanaGate.allows(url) ซ่อนการ์ด */
+     ต่อหลังบ้านไม่ได้ = ใช้ผลครั้งก่อน ถ้าไม่เคยมี = ไม่บัง · Hub เรียก RattanaGate.allows(url) ซ่อนการ์ด
+   · v1.6 ล็อกรายแอปจากชีต Hub แท็บ List: min_role (Role ขั้นต่ำ) · allowed_depts (แผนกที่เข้าได้) · เปิดลิงก์ตรงก็บัง
+     อีเมลไม่อยู่ใน Users Sheet / แอปที่ไม่ได้ตั้งไว้ = ไม่บัง */
 (function () {
   if (window.RattanaGate) return;
-  var VER = 'v1.5';   /* v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
+  var VER = 'v1.6';   /* v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
   var API = 'https://script.google.com/macros/s/AKfycby84X40inD9qNolqDB2M-iIC4MufFMD5VQAubf_iwZGb77FRWRx-ij04xzIx5DCP32_hQ/exec';
-  var OA = 'https://line.me/R/ti/p/@869ayfup', KEY = 'rattana_gate_v2', busy = false, last = '', queued = null, blockedFor = '', gateEl = null, cssEl = null;
+  var OA = 'https://line.me/R/ti/p/@869ayfup', KEY = 'rattana_gate_v3', busy = false, last = '', queued = null, blockedFor = '', gateEl = null, cssEl = null;
   function ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function pick(o) {   /* หาอีเมลใน object ที่แอปเก็บคนล็อกอิน: .email · .data.email · .user.email · .me.email */
     if (!o || typeof o !== 'object') return '';
@@ -40,18 +42,27 @@
   var ALWAYS = ['', 'index', 'rattana-hub', 'rattana-ticket'];   /* เข้าได้เสมอ: Hub (ล็อกอิน/เลือกแอป) · Ticket (แจ้งปัญหา/ลงทะเบียน) */
   var NAMES = { 'rattana-sales-app': 'Sales App (ขายสินค้า)', 'rattana-sales': 'Rattana Sales (ขายสินค้า รุ่นใหม่)', 'rattana-hub': 'Rattana Hub' };
   var myApps = null;   /* null = ยังไม่รู้ · [] = ไม่จำกัด · [..] = เข้าได้เฉพาะ */
+  var me = { role: 0, depts: [], rules: {} };   /* v1.6 role 0 = ไม่รู้ (ไม่บังตามกติกา Hub) */
   function cacheGet(e) { try { var c = JSON.parse(ls(KEY) || 'null'); return c && c.e === e ? c : null; } catch (x) { return null; } }
-  function cacheSet(e, reg, apps) { try { localStorage.setItem(KEY, JSON.stringify({ e: e, reg: !!reg, apps: apps, until: Date.now() + TTL })); } catch (x) {} }
+  function cacheSet(e, j) { try { localStorage.setItem(KEY, JSON.stringify({ e: e, j: j, until: Date.now() + TTL })); } catch (x) {} }
   function appName(u) {   /* ลิงก์หรือชื่อ → ชื่อไฟล์ ไม่มี .html ตัวเล็ก */
     u = String(u || '').split('?')[0].split('#')[0].replace(/\/+$/, '');
     return u.substring(u.lastIndexOf('/') + 1).replace(/\.html?$/i, '').toLowerCase();
   }
   function cleanApps(a) { return (Array.isArray(a) ? a : []).map(appName).filter(String); }
-  function allows(u) {
-    if (!myApps || !myApps.length) return true;
+  /* v1.6 เหตุที่เข้าไม่ได้: '' = เข้าได้ · 'app' = ไม่อยู่ในรายชื่อรายคน · 'role' = Role/แผนกไม่ถึงตามชีต Hub */
+  function why(u) {
     var n = appName(u);
-    return ALWAYS.indexOf(n) >= 0 || myApps.indexOf(n) >= 0;
+    if (ALWAYS.indexOf(n) >= 0) return '';
+    if (myApps && myApps.length && myApps.indexOf(n) < 0) return 'app';
+    var r = me.role && me.rules ? me.rules[n] : null;
+    if (r) {
+      if (r.r && me.role < r.r) return 'role';
+      if (r.d && r.d.length && !me.depts.some(function (d) { return r.d.indexOf(d) >= 0; })) return 'role';
+    }
+    return '';
   }
+  function allows(u) { return !why(u); }
   function pageName() { return appName(location.pathname); }
   function unblock() { blockedFor = ''; gateEl = null; var d = document.getElementById('rtGate'); if (d && d.parentNode) d.parentNode.removeChild(d); var c = document.getElementById('rtGateCss'); if (c && c.parentNode) c.parentNode.removeChild(c); try { document.documentElement.style.overflow = ''; } catch (x) {} }
   var CSS = '#rtGate{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box;overflow:auto;' +
@@ -90,6 +101,20 @@
     if (!document.getElementById('rtGateFont')) { try { var f = document.createElement('link'); f.id = 'rtGateFont'; f.rel = 'stylesheet'; f.href = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&display=swap'; document.head.appendChild(f); } catch (x) {} }
     var st = cssEl = document.createElement('style'); st.id = 'rtGateCss'; st.textContent = CSS; (document.head || document.documentElement).appendChild(st);
     var d = gateEl = document.createElement('div'); d.id = 'rtGate'; d.setAttribute('data-kind', kind); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-labelledby', 'rtGateT');
+    if (kind === 'role') {   /* v1.6 Role/แผนกไม่ถึงตามชีต Hub */
+      var esc2 = function (t) { return String(t).replace(/[<>&"]/g, ''); };
+      var rr = (me.rules && me.rules[pageName()]) || {}, need = [];
+      if (rr.r) need.push('Role ' + rr.r + ' ขึ้นไป');
+      if (rr.d && rr.d.length) need.push('แผนก ' + rr.d.join(', '));
+      d.innerHTML = '<div class="g-card">' +
+        '<img class="g-logo" src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-logo-navy.png" alt="RATTANA" onerror="this.style.display=\'none\'">' +
+        '<div class="g-badge"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>' +
+        '<h2 id="rtGateT">แอปนี้ไม่ได้เปิดให้บัญชีนี้</h2>' +
+        '<p class="g-sub">แอปนี้ใช้ได้เฉพาะ ' + esc2(need.join(' · ') || 'บางตำแหน่ง') + '<br>ถ้าต้องใช้งาน ติดต่อหัวหน้างานหรือฝ่ายพัฒนาธุรกิจ</p>' +
+        '<a class="g-btn g-gold" href="' + APP_BASE + 'rattana-hub.html">กลับหน้า Hub</a>' +
+        '<button type="button" class="g-btn g-glass" id="rtGateRe">ตรวจอีกครั้ง</button>' +
+        '<div class="g-msg" id="rtGateMsg">บัญชี ' + esc2(e) + ' · Role ' + (me.role || '-') + ' · ด่าน ' + VER + '</div></div>';
+    } else
     if (kind === 'app') {   /* v1.5 บัญชีนี้เข้าได้เฉพาะบางแอป */
       var esc = function (t) { return String(t).replace(/[<>&"]/g, ''); };
       var btns = apps.map(function (a, i) {
@@ -122,11 +147,14 @@
   }
   function next() { busy = false; if (queued) { var q = queued; queued = null; check(q.e, q.f); } }
   /* v1.5 ตัดสินจากผล: แอปไม่อยู่ในรายชื่อ = บังแบบ app ก่อน · ยังไม่ลงทะเบียน = บังแบบ reg · ผ่าน = เปิดจอ */
-  function apply(e, reg, apps) {
-    myApps = cleanApps(apps);
+  function apply(e, j) {
+    j = j || {};
+    myApps = cleanApps(j.apps);
+    me = { role: parseInt(j.role, 10) || 0, depts: Array.isArray(j.depts) ? j.depts : [], rules: (j.rules && typeof j.rules === 'object') ? j.rules : {} };
     try { window.dispatchEvent(new CustomEvent('rattana-gate-apps', { detail: { email: e, apps: myApps.slice() } })); } catch (x) {}
-    if (myApps.length && !allows(pageName())) { block(e, 'app', myApps); return; }
-    if (!reg) { block(e, 'reg'); return; }
+    var w = why(pageName());
+    if (w) { block(e, w, myApps); return; }
+    if (!j.reg) { block(e, 'reg'); return; }
     unblock();
   }
   function check(e, force) {
@@ -134,9 +162,9 @@
     if (!e) return;
     if (busy) { queued = { e: e, f: force }; return; }
     var c = cacheGet(e);
-    if (c && Array.isArray(c.apps)) {
-      if (!force && c.until > Date.now()) { apply(e, c.reg, c.apps); return; }
-      if (!force) apply(e, c.reg, c.apps);   /* หมดอายุ: ใช้ผลเดิมไปก่อน แล้วถามใหม่ */
+    if (c && c.j) {
+      if (!force && c.until > Date.now()) { apply(e, c.j); return; }
+      if (!force) apply(e, c.j);   /* หมดอายุ: ใช้ผลเดิมไปก่อน แล้วถามใหม่ */
     }
     busy = true;
     fetch(API + '?action=regCheck&email=' + encodeURIComponent(e) + '&n=' + Date.now(), { cache: 'no-store' })
@@ -144,9 +172,9 @@
       .then(function (j) {
         next();
         if (!j || !j.ok) return;   /* ตอบผิดปกติ = ไม่บัง (หรือใช้ผลเดิม) */
-        var apps = cleanApps(j.apps);
-        cacheSet(e, !!j.reg, apps);
-        apply(e, !!j.reg, apps);
+        var keep = { reg: !!j.reg, apps: cleanApps(j.apps), role: j.role, depts: j.depts, rules: j.rules };
+        cacheSet(e, keep);
+        apply(e, keep);
         var m = document.getElementById('rtGateMsg'), g = document.getElementById('rtGate');
         if (m && force && g && g.getAttribute('data-kind') === 'reg') { m.className = 'g-msg is-warn'; m.textContent = 'ยังไม่พบการลงทะเบียน ถ้าเพิ่งกรอก รอสัก 1 นาทีแล้วกดอีกครั้ง'; }
       })
