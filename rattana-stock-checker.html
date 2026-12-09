@@ -2147,14 +2147,21 @@ const CACHE_KEY  = 'rattana_stock_v5';   // v7.21: + STOCK ตำแหน่ง
 try { localStorage.removeItem('rattana_stock_v4'); } catch (e) {}
 // v6.8: ★ แคชไม่ใช่ตัวกันยิงซ้ำ แต่เป็นตัวทำให้ "เปิดแอปแล้วใช้ได้ทันที"
 //   สดกว่านี้ = ไม่ต้องรีเฟรชเบื้องหลัง · เก่ากว่านี้แต่ไม่เกินเพดาน = โชว์ก่อนแล้วรีเฟรช
-const CACHE_TTL  = 60 * 1000;         // 1 นาที — สดพอจนไม่ต้องยิงซ้ำ
+// v7.27: 1 นาที → 10 นาที (user 9 ธ.ค. "แอปช้า" → "ทำเลย 2 ข้อ") — โหลดแคตตาล็อกใหม่แต่ละครั้ง
+//   หยุดจอ ~1.3 วิ (แปลง CSV 13,491 แถว · วัดจำลองมือถือ CPU ช้า 4 เท่า) เดิมเกิดทุก 1 นาทีระหว่างยิง
+const CACHE_TTL  = 10 * 60 * 1000;    // 10 นาที — สดพอจนไม่ต้องยิงซ้ำ (= รอบโหลดซ้ำ DATA_POLL_MS)
 const CACHE_MAX  = 3 * 86400 * 1000;  // 3 วัน — เก่ากว่านี้ไม่เอา ยอมรอเน็ต
+// v7.27: ★ แคตตาล็อกย้ายไปเก็บใน IndexedDB — localStorage เก็บไม่ลงแล้ว (JSON 11.4 ล้านตัวอักษร → QuotaExceededError
+//   ที่ setCache กลืนเงียบ → เปิดแอปทุกครั้งรอโหลด ~950 KB ใหม่ 6.6–7.9 วิ) · localStorage ยังใช้ร่วมทุกแอปใต้ rattanaphaiboon.github.io
+const CAT_IDB    = { db: 'rattana_stock_cat', store: 'kv', data: 'catalog_v5', meta: 'catalog_v5_meta' };
+const DATA_POLL_MS = CACHE_TTL;       // โหลดแคตตาล็อกซ้ำห่างกันอย่างน้อยเท่านี้
+const SCAN_IDLE_MS = 60 * 1000;       // ยิง/แตะ/พิมพ์ล่าสุดไม่ถึงเท่านี้ = กำลังทำงาน → เลื่อนการโหลดซ้ำไปก่อน
 
 const AUTH_CONFIG = {
   usersSheetId: '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ',
   usersSheetName: 'Rattana Users for apps',
 };
-const APP_VERSION = 'v7.26';
+const APP_VERSION = 'v7.27';
 const ALL_WAREHOUSE_ROLE = 4; // role >= 4 sees all warehouses
 
 // ══════════ v5.5: ภาษา ไทย / พม่า / อังกฤษ ══════════
@@ -3359,8 +3366,11 @@ function stopDraftPoll() { if (draftPollTimer) { clearTimeout(draftPollTimer); d
 function refreshEverything() {
   if (!currentUser) return;
   if (currentMode === 'history') { reloadHistory(); }
-  if (currentMode === 'count')   { fetchAndUpdate(); if (countSession) enterDraftSync(countSession.warehouse); }
-  if (currentMode === 'summary') { fetchAndUpdate(); renderSummary(); }
+  // v7.27: กลับเข้าแอป ไม่โหลดแคตตาล็อกทันที (เดิมทุกครั้งที่ปลดล็อกจอ = หยุดจอ ~1.3 วิ ตอนจะยิงพอดี)
+  //   นับเป็น "กำลังทำงาน" → ตัวจับเวลา startDataPoll โหลดให้เองเมื่อครบ 10 นาที + ว่างจากการยิง 1 นาที
+  markScanAct();
+  if (currentMode === 'count')   { if (countSession) enterDraftSync(countSession.warehouse); }
+  if (currentMode === 'summary') { renderSummary(); }
 }
 
 // ── AUTH ─────────────────────────────────────────────────
@@ -4768,6 +4778,7 @@ function _renderStockSrcChip() {
 
 // ── DATA LOADING ─────────────────────────────────────────
 // v6.8: คืนทั้งของและอายุ ให้คนเรียกตัดสินใจเองว่าจะใช้เลยหรือรีเฟรชต่อ
+// v7.27: localStorage เหลือแค่อ่านแคชเดิม (เครื่องที่เคยเก็บได้ตอนข้อมูลยังเล็ก) + ทางสำรองเมื่อไม่มี IndexedDB
 const getCachedAge = k => {
   try {
     const i = JSON.parse(localStorage.getItem(k));
@@ -4787,19 +4798,88 @@ function ageText(ms) {
   return `${Math.floor(h / 24)} วันที่แล้ว`;
 }
 
+// ── v7.27: แคตตาล็อกใน IndexedDB ──
+//   วัด 9 ธ.ค. (จำลองมือถือ CPU ช้า 4 เท่า · 13,491 แถว): บันทึก 0.27 วิ · อ่านกลับ 0.17 วิ (เดิมรอเน็ต+แปลง 6.6–7.9 วิ ทุกครั้งที่เปิด)
+//   เก็บ 2 คีย์ใน transaction เดียว: data = array แถว (structured clone ไม่ต้อง JSON) · meta = { ts, sig }
+let _catDbP = null;
+function catDb() {
+  if (_catDbP) return _catDbP;
+  _catDbP = new Promise((res, rej) => {
+    try {
+      if (!window.indexedDB) { rej(new Error('no indexedDB')); return; }
+      const rq = indexedDB.open(CAT_IDB.db, 1);
+      rq.onupgradeneeded = () => { const d = rq.result; if (!d.objectStoreNames.contains(CAT_IDB.store)) d.createObjectStore(CAT_IDB.store); };
+      rq.onsuccess = () => { const d = rq.result; d.onversionchange = () => { try { d.close(); } catch (e) {} _catDbP = null; }; res(d); };
+      rq.onerror = () => rej(rq.error || new Error('idb open'));
+      rq.onblocked = () => rej(new Error('idb blocked'));
+    } catch (e) { rej(e); }
+  });
+  _catDbP.catch(() => { _catDbP = null; });   // พลาด = ครั้งหน้าลองเปิดใหม่
+  return _catDbP;
+}
+// Safari บางรุ่นเปิด IndexedDB แล้วเงียบไม่ตอบ → ตัดเวลา แล้วไปทางเน็ต/localStorage ตามเดิม
+const _idbTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('idb timeout')), ms))]);
+function _idbTx(mode, fn) {   // fn(store) → request | [request] · คืนผลตามลำดับเมื่อ transaction จบ
+  return catDb().then(d => new Promise((res, rej) => {
+    const tx = d.transaction(CAT_IDB.store, mode);
+    const rs = [].concat(fn(tx.objectStore(CAT_IDB.store)) || []);
+    tx.oncomplete = () => res(rs.map(r => r.result));
+    tx.onerror = () => rej(tx.error || new Error('idb tx'));
+    tx.onabort = () => rej(tx.error || new Error('idb abort'));
+  }));
+}
+let _catSavedSig = '';   // ลายเซ็นของก้อนที่อยู่ใน IndexedDB จริง — ต่ออายุ (touch) ได้เฉพาะเมื่อตรงกัน
+async function getCatCache() {
+  try {
+    const [meta, data] = await _idbTimeout(_idbTx('readonly', st => [st.get(CAT_IDB.meta), st.get(CAT_IDB.data)]), 4000);
+    if (meta && meta.sig && Array.isArray(data) && data.length) {
+      const age = Date.now() - (+meta.ts || 0);
+      if (age < CACHE_MAX) return { data, age, sig: meta.sig, src: 'idb' };
+    }
+  } catch (e) { console.warn('อ่านแคตตาล็อกจาก IndexedDB ไม่ได้', e); }
+  const c = getCachedAge(CACHE_KEY);
+  return c ? Object.assign(c, { src: 'ls' }) : null;
+}
+// data = สำเนา array (data.slice()) ก่อน buildIndex — remergeSpecialCatalogs push สินค้าพิเศษเข้า array ตัวเดิม
+async function saveCatCache(data, sig) {
+  try {
+    await _idbTimeout(_idbTx('readwrite', st => { st.put(data, CAT_IDB.data); st.put({ ts: Date.now(), sig, n: data.length, v: APP_VERSION }, CAT_IDB.meta); }), 15000);
+    _catSavedSig = sig;
+    try { localStorage.removeItem(CACHE_KEY); } catch (e) {}   // คืนที่ให้แอปอื่นในโดเมน (ก้อนเดิมที่เคยเขียนลงได้)
+    return true;
+  } catch (e) {
+    console.warn('เก็บแคตตาล็อกลง IndexedDB ไม่ได้ — ลอง localStorage', e);
+    setCache(CACHE_KEY, data);
+    return false;
+  }
+}
+// ข้อมูลเหมือนก้อนที่เก็บไว้ → ต่ออายุแค่ meta (ไม่เขียนก้อนใหญ่ซ้ำ) เปิดแอปครั้งหน้าจะได้ไม่โหลดซ้ำ
+function storeCatCache(data, sig) {
+  if (sig && sig === _catSavedSig) {
+    _idbTimeout(_idbTx('readwrite', st => { st.put({ ts: Date.now(), sig, n: data.length, v: APP_VERSION }, CAT_IDB.meta); }), 5000).catch(() => {});
+  } else saveCatCache(data.slice(), sig);
+}
+
+let lastCatFetchAt = 0;     // v7.27: เวลาที่แคตตาล็อกในมือมาจากเน็ต (มาจากแคช = เวลาที่แคชนั้นโหลดมา)
+let _catNetDone = false;    // โหลดจากเน็ตสำเร็จแล้ว — แคชที่อ่านเสร็จทีหลังห้ามทับของใหม่
 async function loadData(force=false) {
   // ★ v6.8: มีของในเครื่อง = ใช้ได้ทันที ไม่ว่าจะเก่าแค่ไหน (เพดาน CACHE_MAX)
   //   ของเดิมเช็ค "เก่าเกิน 60 วิ = ทิ้ง" → เปิดแอปทีไรก็ต้องรอเน็ต 4 วินาที
   //   ทั้งที่ของในเครื่องอ่านเสร็จใน 15 มิลลิวินาที
+  // ★ v7.27: อ่านจาก IndexedDB ก่อน (localStorage เก็บก้อนนี้ไม่ลงแล้ว)
   if (!force) {
-    const c = getCachedAge(CACHE_KEY);
-    if (c) {
+    const c = await getCatCache();
+    if (c && !_catNetDone) {
+      const sig = c.sig || sigOf(c.data);   // ลายเซ็นก่อน buildIndex (remerge push สินค้าพิเศษเข้า array เดิม)
+      if (c.src === 'idb') _catSavedSig = sig;
       buildIndex(c.data);
-      dataSig = sigOf(c.data);
+      dataSig = sig;
+      lastCatFetchAt = Date.now() - c.age;
       setStatusOk(c.data.length, c.age);
-      if (c.age >= CACHE_TTL) fetchAndUpdate();   // เก่าแล้ว → ตามของใหม่เบื้องหลัง
+      if (c.age >= CACHE_TTL) fetchAndUpdate();   // เก่าแล้ว → ตามของใหม่เบื้องหลัง (ตอนเปิดแอป ยังไม่เริ่มยิง)
       return;
     }
+    if (_catNetDone) return;
   }
   // No cache → fetch, show thin loading bar instead of blocking spinner
   document.getElementById('dataStatus').textContent = 'กำลังโหลดข้อมูล...';
@@ -4808,9 +4888,11 @@ async function loadData(force=false) {
   try {
     const data = await fetchSheet();
     if (data && data.length) {
-      setCache(CACHE_KEY, data);
+      _catNetDone = true; lastCatFetchAt = Date.now();
+      const sig = sigOf(data);
+      storeCatCache(data, sig);
       buildIndex(data);
-      dataSig = sigOf(data);
+      dataSig = sig;
       setStatusOk(data.length);
     } else {
       document.getElementById('dataStatus').textContent = 'โหลดไม่ได้ — กรุณา Refresh';
@@ -4825,37 +4907,58 @@ async function loadData(force=false) {
   }
 }
 
-// v6.8: ลายเซ็นข้อมูลแบบถูก ๆ — ชีทไม่เปลี่ยนก็ไม่ต้องเขียนแคชใหม่/สร้าง index ใหม่
-//   (stringify 8.6 MB + เขียน localStorage เป็นงาน "หยุดจอ" บนมือถือ)
+// v6.8: ลายเซ็นข้อมูล — ชีทไม่เปลี่ยนก็ไม่ต้องเขียนแคชใหม่/สร้าง index ใหม่
+// v7.27: ★ ดูทุกช่องทุกแถว (FNV-1a + murmur-mix 32 บิต 2 ชุด + ลำดับคอลัมน์) — ของเดิมสุ่มทุกแถวที่ 97 ดูแค่ความยาว
+//   ชื่อ/STOCK W1 → ยอดเปลี่ยน 12 → 15 หรือคอลัมน์อื่นเปลี่ยน = มองไม่เห็น ไม่ถูกแทนทั้งในแอปและในแคช
+//   (v7.21 เคยเจอแล้ว: คอลัมน์ตำแหน่งย่อยใหม่ไม่ถูกแทน) · วัด ~0.3 วิ ตอน CPU ช้า 4 เท่า (เทียบแปลง CSV 1.3 วิ)
 let dataSig = '';
 function sigOf(rows) {
   if (!rows || !rows.length) return '';
-  let n = 0;
-  for (let i = 0; i < rows.length; i += 97) {
-    const r = rows[i];
-    n = (n * 31 + String(r['PRODUCT NAME'] || '').length + String(r['STOCK W1'] || '').length) | 0;
+  const kix = Object.create(null); let kn = 0;
+  let a = 0x811c9dc5 | 0, b = 0x9747b28c | 0;
+  for (let j = 0; j < rows.length; j++) {
+    const r = rows[j];
+    for (const k in r) {
+      let ki = kix[k]; if (ki === undefined) ki = kix[k] = ++kn;   // คอลัมน์ไหน (ช่องว่างตำแหน่งย่อยถูกลบทิ้ง แต่ละแถวคีย์ไม่เท่ากัน)
+      a = Math.imul(a ^ ki, 16777619); b = Math.imul(b ^ (ki + 40503), 0x5bd1e995);
+      const v = r[k], t = typeof v === 'string' ? v : String(v == null ? '' : v);
+      for (let i = 0; i < t.length; i++) { const ch = t.charCodeAt(i); a = Math.imul(a ^ ch, 16777619); b = Math.imul(b ^ ch, 0x5bd1e995); b ^= b >>> 13; }
+    }
+    a = Math.imul(a ^ 10, 16777619); b = Math.imul(b ^ 10, 0x5bd1e995);
   }
-  return rows.length + ':' + n;
+  return rows.length + ':' + (a >>> 0).toString(36) + ':' + (b >>> 0).toString(36);
 }
 async function fetchAndUpdate() {
   setStatusDot('syncing');
   const data = await fetchSheet().catch(()=>null);
   if (!data || !data.length) { setStatusDot('error'); return; }
+  _catNetDone = true; lastCatFetchAt = Date.now();
   const sig = sigOf(data);
-  if (sig === dataSig) { setStatusOk(data.length); return; }   // เหมือนเดิม — ไม่ต้องทำอะไร
+  storeCatCache(data, sig);   // เหมือนเดิม = ต่ออายุแคช · ต่าง = เก็บก้อนใหม่
+  if (sig === dataSig) { setStatusOk(data.length); return; }   // เหมือนเดิม — ไม่ต้องสร้าง index ใหม่
   dataSig = sig;
-  setCache(CACHE_KEY, data);
   buildIndex(data);
   setStatusOk(data.length);
 }
 
-// Auto-refresh product data every 60s while app is open
+// v7.27: เดิมโหลดแคตตาล็อกทุก 60 วิ ไม่สนว่ากำลังยิง → หยุดจอ ~1.3 วิ ทุกนาที
+//   (วัด 9 ธ.ค. จำลองมือถือ: เปิดทิ้งไว้ 130 วิ ค้าง 1,389 + 1,279 ms · Rattana Checkout ไม่มี)
+//   ตอนนี้ดูทุก 30 วิ — โหลดเมื่อครบ DATA_POLL_MS (10 นาที) และไม่ได้ยิง/แตะ/พิมพ์มา SCAN_IDLE_MS (1 นาที)
+//   + ไม่มีสินค้าค้างรอใส่จำนวน · ตอนเปิดแอป (แคชเก่า) ยังโหลดทันทีเหมือนเดิม เพราะยังไม่เริ่มยิง
+let lastScanActAt = 0;
+function markScanAct() { lastScanActAt = Date.now(); }
+function scanBusy() { return Date.now() - lastScanActAt < SCAN_IDLE_MS || !!pendingScan; }
+function maybeRefreshCatalog() {
+  if (document.hidden || navigator.onLine === false) return;
+  if (Date.now() - lastCatFetchAt < DATA_POLL_MS) return;
+  if (scanBusy() || _onceP['sheet']) return;   // กำลังยิง / กำลังโหลดอยู่แล้ว — รอบหน้าค่อยดู
+  fetchAndUpdate();
+}
+['keydown', 'pointerdown', 'input'].forEach(t => document.addEventListener(t, markScanAct, { capture: true, passive: true }));
 let dataPollTimer = null;
 function startDataPoll() {
   stopDataPoll();
-  dataPollTimer = setInterval(() => {
-    if (!document.hidden && navigator.onLine !== false) fetchAndUpdate();
-  }, 60000);
+  dataPollTimer = setInterval(maybeRefreshCatalog, 30000);
 }
 function stopDataPoll() { if (dataPollTimer) { clearInterval(dataPollTimer); dataPollTimer = null; } }
 
@@ -5070,6 +5173,7 @@ function setStatusOk(count, age) {
 
 // ── LOOKUP ───────────────────────────────────────────────
 function lookupBarcode(code) {
+  markScanAct();   // v7.27
   const inp = document.getElementById('barcodeInput');
   const bc  = (code || inp.value).trim();
   if (!bc) { inp.focus(); return; }
@@ -7355,6 +7459,7 @@ function pickSearchProduct(e, key, unit) {
   if (navigator.vibrate) navigator.vibrate(60);
 }
 function countScan(code) {
+  markScanAct();   // v7.27: ยิงด้วยกล้องไม่มี keydown/แตะ — นับว่ากำลังยิง (เลื่อนโหลดแคตตาล็อกซ้ำ)
   const inp = document.getElementById('countInput');
   const bc  = (code || inp.value).trim();
   closeSearchDrop();
@@ -9079,6 +9184,7 @@ function onScrapWhChange() {
 
 // ยิ่ง/พิมพ์บาร์โค้ด → หาในแคตตาล็อก เจอ=เติมชื่อ/หน่วยให้ · ไม่เจอ=ฟอร์มกรอกเอง
 function scrapScan(code) {
+  markScanAct();   // v7.27
   const inp = document.getElementById('scrapInput');
   const raw = (code || inp.value).trim();
   if (!raw) { inp.focus(); return; }
