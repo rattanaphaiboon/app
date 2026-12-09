@@ -2161,7 +2161,7 @@ const AUTH_CONFIG = {
   usersSheetId: '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ',
   usersSheetName: 'Rattana Users for apps',
 };
-const APP_VERSION = 'v7.27';
+const APP_VERSION = 'v7.28';
 const ALL_WAREHOUSE_ROLE = 4; // role >= 4 sees all warehouses
 
 // ══════════ v5.5: ภาษา ไทย / พม่า / อังกฤษ ══════════
@@ -3215,7 +3215,7 @@ function whSrcTxt(wh) {
   return 'Stocksync';
 }
 function adjEnsure(wh) {
-  if (wh && ADJ_STOCK_SHEETS[wh] && !adjStockCache[wh] && !adjLoading.has(wh) && !adjTried.has(wh)) loadAdjStock(wh, true);
+  if (wh && ADJ_STOCK_SHEETS[wh] && adjNeedNet(wh) && !adjLoading.has(wh) && !adjTried.has(wh)) loadAdjStock(wh, true);   // v7.28: ยอดจากเครื่อง = ยังต้องตามของจริง
   // v7.21: ตำแหน่งจาก Sync — ดูก่อนว่ามีรายงานที่วางในแท็บ Other ไหม (มี = ใช้ที่วาง)
   else if (wh && SPECIAL_WH[wh] && SPECIAL_WH[wh].sync && !adjStockCache[wh] && !adjLoading.has(wh) && !adjTried.has(wh)) loadSpecial(wh, true);
 }
@@ -4399,6 +4399,57 @@ function parseCsv(text) {
   const headers = rows[0].map(clean);
   return rows.slice(1).filter(r=>r.some(c=>clean(c))).map(r=>Object.fromEntries(headers.map((k,i)=>[k,clean(r[i]||'')])));
 }
+// ── v7.28: งานหนักตอนโหลดแคตตาล็อกแบ่งเป็นช่วงสั้น ๆ (user 9 ธ.ค. "ทำทั้งสองข้อ") ──
+//   v7.27 วัดเว็บจริง (จำลองมือถือ CPU ช้า 4 เท่า): โหลดซ้ำเบื้องหลังหยุดจอก้อนเดียว 2.7 วิ
+//   = แปลง CSV 1.18 + ลายเซ็น 0.27 + สร้าง index 0.70 วิ (+ อ่านข้อความ ~0.1) → ยิงระหว่างนั้นค้างรอ
+//   ตอนนี้ทำทีละช่วงไม่เกิน SLICE_MS แล้วคืนจอให้ (uiYield) · index ใหม่สร้างแยกแล้วสลับทีเดียว
+//   ระหว่างโหลด การยิง/ค้นยังใช้ index ชุดเดิมได้ครบ
+const SLICE_MS = 25;
+const _yCh = (typeof MessageChannel === 'function') ? new MessageChannel() : null, _yQ = [];
+if (_yCh) _yCh.port1.onmessage = () => { const f = _yQ.shift(); if (f) f(); };
+function uiYield() {   // คืนจอ 1 จังหวะ — scheduler.yield (Chrome) / MessageChannel (Safari · ไม่โดนหน่วงแบบ setTimeout)
+  try { if (window.scheduler && typeof scheduler.yield === 'function') return scheduler.yield(); } catch (e) {}
+  if (_yCh) return new Promise(r => { _yQ.push(r); _yCh.port2.postMessage(0); });
+  return new Promise(r => setTimeout(r, 0));
+}
+// ผลเหมือน parseCsv ทุกตัวอักษร (ตัวแยกช่อง/ล้างช่องชุดเดียวกัน) แต่ทำทีละช่วง · eachRow(obj) ต่อแถวที่เก็บ
+async function parseCsvAsync(text, eachRow) {
+  if (!text) return [];
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  const rows = []; let row = [], cell = '', inQuote = false;
+  const n = text.length; let i = 0, dl = performance.now() + SLICE_MS;
+  while (i < n) {
+    const stop = Math.min(n, i + 32768);
+    for (; i < stop; i++) {
+      const ch = text[i];
+      if (inQuote) {
+        if (ch === '"') { if (text[i+1]==='"'){cell+='"';i++;}else inQuote=false; }
+        else cell += ch;
+      } else {
+        if (ch==='"') inQuote=true;
+        else if (ch===',') { row.push(cell); cell=''; }
+        else if (ch==='\r') {}
+        else if (ch==='\n') { row.push(cell); rows.push(row); row=[]; cell=''; }
+        else cell += ch;
+      }
+    }
+    if (performance.now() > dl) { await uiYield(); dl = performance.now() + SLICE_MS; }
+  }
+  if (cell||row.length) { row.push(cell); rows.push(row); }
+  if (!rows.length) return [];
+  const clean = s => String(s||'').replace(/[​‌‍﻿]/g,'').replace(/ /g,' ').trim();
+  const headers = rows[0].map(clean), out = [];
+  for (let j = 1; j < rows.length; j++) {
+    const r = rows[j];
+    if (r.some(c => clean(c))) {
+      const o = Object.fromEntries(headers.map((k, x) => [k, clean(r[x] || '')]));
+      if (eachRow) eachRow(o);
+      out.push(o);
+    }
+    if ((j & 31) === 0 && performance.now() > dl) { await uiYield(); dl = performance.now() + SLICE_MS; }
+  }
+  return out;
+}
 
 // ── ERP ADJ STOCK ─────────────────────────────────────────
 // Parse ERP report CSV as raw arrays (not object-keyed) since row 0 is a title, not headers
@@ -4483,12 +4534,14 @@ async function fetchAdjStock(wh) {
   const url = `https://docs.google.com/spreadsheets/d/${cfg.id}/gviz/tq?tqx=out:csv&${tab}`;
   // gviz intermittently returns an empty body for large sheets — retry a few times.
   // If still empty after retries, it's treated as "no วางเอง data" → caller uses Stocksync.
-  let last = { index: {}, reportDate: null };
+  // v7.28: ไม่มีครั้งไหนได้คำตอบเลย (เน็ตหลุด/HTTP พัง) = netFail — คนเรียกเก็บยอดในเครื่องไว้ ไม่ตีว่า "ไฟล์วางว่าง"
+  let last = { index: {}, reportDate: null, netFail: true };
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const res = await fetch(url + `&_=${attempt}`, { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const result = buildAdjIndex(parseCsvRaw(await res.text()));
+      result.netFail = false;
       if (Object.keys(result.index).length > 0) return result; // got data
       last = result; // empty — retry in case it's a gviz hiccup
     } catch (_) { /* network error — retry */ }
@@ -4502,15 +4555,33 @@ async function fetchAdjStock(wh) {
 async function loadAdjStock(wh, silent=false) {
   adjLoading.add(wh);
   renderStockSrcBar();
+  let same = false;
+  // v7.28: ยอดระบบที่เก็บไว้ในเครื่อง (IndexedDB) ขึ้นก่อน แล้วค่อยแทนด้วยของจากเน็ต
+  //   วัด v7.27 (จำลองมือถือ): เข้าหน้านับแล้วรอยอดไฟล์วาง 1.2–1.6 วิ ทุกครั้งที่เปิดแอป
+  if (!adjStockCache[wh]) await adjFromDevice(wh);
   try {
     const r = await fetchAdjStock(wh);
     const n = r ? Object.keys(r.index).length : 0;
+    if (r && r.netFail && adjStockCache[wh]) {   // เน็ตหลุด — ใช้ยอดในเครื่องต่อ (ป้ายบอกวันที่ของข้อมูลอยู่แล้ว)
+      if (!silent) showToast(`โหลดสต็อกวางเอง ${wh} ไม่ได้ — ใช้ยอดที่เก็บในเครื่อง`, 'error');
+      same = true;   // ยอดเดิมไม่เปลี่ยน — ไม่ต้องวาดใหม่
+      return;
+    }
     if (!r || n === 0) {
+      if (r && !r.netFail) dropAdjCache(wh);   // ไฟล์วางว่างจริง → ลบยอดในเครื่องด้วย (กลับไปใช้ Stocksync)
       // No วางเอง data for this warehouse → use Stocksync silently, drop any stale cache
       delete adjStockCache[wh];
       renderStockSrcBar();
       renderCountList();
       if (!silent) showToast(`คลัง ${wh} ยังไม่มีข้อมูลสต็อกวางเอง — ใช้ Stocksync`, 'info');
+      return;
+    }
+    const prev = adjStockCache[wh];
+    saveAdjCache(wh, r);   // v7.28
+    if (prev && prev.cachedAt && adjSame(prev, r)) {   // v7.28: ตรงกับยอดในเครื่องที่โชว์อยู่ — ไม่ต้องวาดใหม่ (วัด: วาดหน้านับซ้ำ ~0.35 วิ)
+      delete prev.cachedAt; same = true;
+      renderStockSrcBar();
+      if (!silent) showToast(`อัปเดตสต็อกวางเอง ${wh} สำเร็จ (${n} รายการ · ข้อมูล ณ ${r.reportDate ? formatThaiDate(r.reportDate) : 'ไม่ระบุวันที่'})`, 'success');
       return;
     }
     adjStockCache[wh] = { index: r.index, nameIndex: r.nameIndex, reportDate: r.reportDate };
@@ -4525,7 +4596,7 @@ async function loadAdjStock(wh, silent=false) {
   } finally {
     adjLoading.delete(wh);
     renderStockSrcBar();
-    adjTried.add(wh); adjAfterLoad(wh);   // v6.77
+    adjTried.add(wh); if (!same) adjAfterLoad(wh);   // v6.77 · v7.28: ยอดเหมือนในเครื่อง = ข้าม
   }
 }
 
@@ -4829,35 +4900,110 @@ function _idbTx(mode, fn) {   // fn(store) → request | [request] · คืน�
   }));
 }
 let _catSavedSig = '';   // ลายเซ็นของก้อนที่อยู่ใน IndexedDB จริง — ต่ออายุ (touch) ได้เฉพาะเมื่อตรงกัน
+let _catSavedMeta = null;   // v7.28: meta ของก้อนนั้น (จำนวนก้อนย่อย) — ต่ออายุแล้วต้องเก็บ parts ไว้เหมือนเดิม
+// v7.28: แคตตาล็อกเก็บเป็นก้อนย่อยละ CAT_PART_ROWS แถว (catalog_v5_p0, _p1 …) แต่ละก้อนมีลายเซ็นของชุด
+//   วัด v7.27: เขียนรวดเดียว 13,491 แถว หยุดจอ ~0.3 วิ (คัดลอกข้อมูลลง IndexedDB ทำบนจอหลัก) → ก้อนละ ~0.08 วิ
+//   อ่าน: ทุกก้อนลายเซ็นต้องตรง meta + จำนวนแถวรวมต้องตรง ไม่งั้นถือว่าไม่มีแคช (เขียนค้างครึ่งทาง/คนละชุด)
+//   ก้อนเดียวแบบ v7.27 (catalog_v5) ยังอ่านได้ · เขียนชุดใหม่เสร็จแล้วลบทิ้ง
+const CAT_PART_ROWS = 3500;
+const _catPartKey = k => CAT_IDB.data + '_p' + k;
 async function getCatCache() {
   try {
-    const [meta, data] = await _idbTimeout(_idbTx('readonly', st => [st.get(CAT_IDB.meta), st.get(CAT_IDB.data)]), 4000);
-    if (meta && meta.sig && Array.isArray(data) && data.length) {
-      const age = Date.now() - (+meta.ts || 0);
-      if (age < CACHE_MAX) return { data, age, sig: meta.sig, src: 'idb' };
+    const [meta, legacy] = await _idbTimeout(_idbTx('readonly', st => [st.get(CAT_IDB.meta), st.get(CAT_IDB.data)]), 4000);
+    if (meta && meta.sig && Date.now() - (+meta.ts || 0) < CACHE_MAX) {
+      let data = null;
+      if (meta.parts) {
+        const ps = await _idbTimeout(_idbTx('readonly', st => Array.from({ length: meta.parts }, (_, k) => st.get(_catPartKey(k)))), 4000);
+        if (ps.every(x => x && x.sig === meta.sig && Array.isArray(x.rows))) data = [].concat(...ps.map(x => x.rows));
+        if (data && data.length !== meta.n) data = null;
+      } else if (Array.isArray(legacy) && legacy.length) data = legacy;
+      if (data && data.length) { _catSavedMeta = meta; return { data, age: Date.now() - (+meta.ts || 0), sig: meta.sig, src: 'idb' }; }
     }
   } catch (e) { console.warn('อ่านแคตตาล็อกจาก IndexedDB ไม่ได้', e); }
   const c = getCachedAge(CACHE_KEY);
   return c ? Object.assign(c, { src: 'ls' }) : null;
 }
-// data = สำเนา array (data.slice()) ก่อน buildIndex — remergeSpecialCatalogs push สินค้าพิเศษเข้า array ตัวเดิม
-async function saveCatCache(data, sig) {
-  try {
-    await _idbTimeout(_idbTx('readwrite', st => { st.put(data, CAT_IDB.data); st.put({ ts: Date.now(), sig, n: data.length, v: APP_VERSION }, CAT_IDB.meta); }), 15000);
-    _catSavedSig = sig;
-    try { localStorage.removeItem(CACHE_KEY); } catch (e) {}   // คืนที่ให้แอปอื่นในโดเมน (ก้อนเดิมที่เคยเขียนลงได้)
-    return true;
-  } catch (e) {
-    console.warn('เก็บแคตตาล็อกลง IndexedDB ไม่ได้ — ลอง localStorage', e);
-    setCache(CACHE_KEY, data);
-    return false;
-  }
+// data = สำเนา array (data.slice()) · เขียนทีละตัว (คิว) — ตัวที่ใหม่กว่ามารอ = ตัวเก่าเลิกกลางทาง
+let _catSaveQ = Promise.resolve(), _catSaveGen = 0;
+function saveCatCache(data, sig) {
+  const gen = ++_catSaveGen;
+  const run = async () => {
+    if (gen !== _catSaveGen) return false;
+    try {
+      const P = Math.max(1, Math.ceil(data.length / CAT_PART_ROWS));
+      await _idbTimeout(_idbTx('readwrite', st => { st.delete(CAT_IDB.meta); }), 5000);   // ปิดชุดเดิมก่อน — ค้างครึ่งทาง = ไม่มีแคช ไม่ใช่แคชปน
+      _catSavedSig = ''; _catSavedMeta = null;
+      for (let k = 0; k < P; k++) {
+        await uiYield();
+        if (gen !== _catSaveGen) return false;
+        const rows = data.slice(k * CAT_PART_ROWS, (k + 1) * CAT_PART_ROWS);
+        await _idbTimeout(_idbTx('readwrite', st => { st.put({ sig, rows }, _catPartKey(k)); }), 15000);
+      }
+      const meta = { ts: Date.now(), sig, n: data.length, parts: P, v: APP_VERSION };
+      await _idbTimeout(_idbTx('readwrite', st => {
+        st.put(meta, CAT_IDB.meta);
+        st.delete(CAT_IDB.data);                                   // ก้อนเดียวของ v7.27
+        for (let k = P; k < P + 4; k++) st.delete(_catPartKey(k));  // ก้อนย่อยเกินจากชุดก่อน (ข้อมูลหดลง)
+      }), 5000);
+      _catSavedSig = sig; _catSavedMeta = meta;
+      try { localStorage.removeItem(CACHE_KEY); } catch (e) {}   // คืนที่ให้แอปอื่นในโดเมน (ก้อนเดิมที่เคยเขียนลงได้)
+      return true;
+    } catch (e) {
+      console.warn('เก็บแคตตาล็อกลง IndexedDB ไม่ได้ — ลอง localStorage', e);
+      setCache(CACHE_KEY, data);
+      return false;
+    }
+  };
+  return (_catSaveQ = _catSaveQ.then(run, run));
 }
 // ข้อมูลเหมือนก้อนที่เก็บไว้ → ต่ออายุแค่ meta (ไม่เขียนก้อนใหญ่ซ้ำ) เปิดแอปครั้งหน้าจะได้ไม่โหลดซ้ำ
 function storeCatCache(data, sig) {
-  if (sig && sig === _catSavedSig) {
-    _idbTimeout(_idbTx('readwrite', st => { st.put({ ts: Date.now(), sig, n: data.length, v: APP_VERSION }, CAT_IDB.meta); }), 5000).catch(() => {});
+  if (sig && sig === _catSavedSig && _catSavedMeta && _catSavedMeta.sig === sig) {
+    const m = Object.assign({}, _catSavedMeta, { ts: Date.now() });
+    _idbTimeout(_idbTx('readwrite', st => { st.put(m, CAT_IDB.meta); }), 5000).then(() => { _catSavedMeta = m; }).catch(() => {});
   } else saveCatCache(data.slice(), sig);
+}
+
+// v7.28: ยอดระบบจากไฟล์วาง (วางbplus 3.1) ของคลังหลัก W1–W4/C4 — คีย์ adj_<คลัง> ในฐานเดียวกับแคตตาล็อก
+//   { ts, index, nameIndex, reportDate(ms) } · เก่าเกิน CACHE_MAX (3 วัน) ไม่เอา · ไฟล์วางว่างจริง = ลบ
+//   คลังพิเศษ/คลังย่อย (Colgate · Chaindrite · EW3 ฯลฯ) ยังโหลดจากเน็ตอย่างเดียวเหมือนเดิม
+async function getAdjCache(wh) {
+  try {
+    const [v] = await _idbTimeout(_idbTx('readonly', st => [st.get('adj_' + wh)]), 3000);
+    if (v && v.index && Object.keys(v.index).length && Date.now() - (+v.ts || 0) < CACHE_MAX) return v;
+  } catch (e) {}
+  return null;
+}
+const adjNeedNet = wh => !adjStockCache[wh] || !!adjStockCache[wh].cachedAt;   // ยังไม่มี / มีแต่ของในเครื่อง
+// ใส่ยอดในเครื่องเข้า adjStockCache (มีป้าย cachedAt) แล้ววาดตาม — false = ไม่มีของในเครื่อง
+async function adjFromDevice(wh) {
+  const c = await getAdjCache(wh);
+  if (!c || adjStockCache[wh]) return false;
+  adjStockCache[wh] = { index: c.index, nameIndex: c.nameIndex || {}, reportDate: c.reportDate ? new Date(c.reportDate) : null, cachedAt: c.ts };
+  renderStockSrcBar();
+  renderCountList();
+  adjAfterLoad(wh);
+  return true;
+}
+// เลือกคลัง/เปิดแอป → อ่านยอดในเครื่องไว้ก่อน (เข้าหน้านับแล้วไม่ต้องรอคิว IndexedDB หลังงานวาดหน้า — วัด ~1 วิ)
+//   ของจริงจากเน็ตยังโหลดตามเดิมตอนเข้าหน้านับ/มีคนขอ (adjEnsure · loadCountSession ดู adjNeedNet)
+async function adjWarm(wh) {
+  if (!wh || !ADJ_STOCK_SHEETS[wh] || adjStockCache[wh] || adjLoading.has(wh)) return;
+  try { await adjFromDevice(wh); } catch (e) {}
+}
+function adjSame(a, r) {   // ยอดชุดเดียวกันทุกตัว (บาร์โค้ด + ชื่อ + วันที่รายงาน)
+  if (!a || !r) return false;
+  if ((a.reportDate ? +a.reportDate : null) !== (r.reportDate ? +r.reportDate : null)) return false;
+  const same = (x, y) => { x = x || {}; y = y || {}; const kx = Object.keys(x); if (kx.length !== Object.keys(y).length) return false;
+    for (const k of kx) if (x[k] !== y[k] || !(k in y)) return false; return true; };
+  return same(a.index, r.index) && same(a.nameIndex, r.nameIndex);
+}
+function saveAdjCache(wh, r) {
+  const v = { ts: Date.now(), index: r.index, nameIndex: r.nameIndex || {}, reportDate: r.reportDate ? +r.reportDate : null, v: APP_VERSION };
+  _idbTimeout(_idbTx('readwrite', st => { st.put(v, 'adj_' + wh); }), 8000).catch(() => {});
+}
+function dropAdjCache(wh) {
+  _idbTimeout(_idbTx('readwrite', st => { st.delete('adj_' + wh); }), 5000).catch(() => {});
 }
 
 let lastCatFetchAt = 0;     // v7.27: เวลาที่แคตตาล็อกในมือมาจากเน็ต (มาจากแคช = เวลาที่แคชนั้นโหลดมา)
@@ -4870,10 +5016,11 @@ async function loadData(force=false) {
   if (!force) {
     const c = await getCatCache();
     if (c && !_catNetDone) {
-      const sig = c.sig || sigOf(c.data);   // ลายเซ็นก่อน buildIndex (remerge push สินค้าพิเศษเข้า array เดิม)
+      const sig = c.sig || await sigOfAsync(c.data);
       if (c.src === 'idb') _catSavedSig = sig;
-      buildIndex(c.data);
       dataSig = sig;
+      await buildIndexAsync(c.data);   // v7.28: ทีละช่วง — เปิดแอปไม่หยุดจอ 0.7 วิ
+      if (_catNetDone) return;   // ระหว่างสร้าง มีของจากเน็ตมาแทนแล้ว
       lastCatFetchAt = Date.now() - c.age;
       setStatusOk(c.data.length, c.age);
       if (c.age >= CACHE_TTL) fetchAndUpdate();   // เก่าแล้ว → ตามของใหม่เบื้องหลัง (ตอนเปิดแอป ยังไม่เริ่มยิง)
@@ -4889,10 +5036,10 @@ async function loadData(force=false) {
     const data = await fetchSheet();
     if (data && data.length) {
       _catNetDone = true; lastCatFetchAt = Date.now();
-      const sig = sigOf(data);
+      const sig = await sigOfAsync(data);
       storeCatCache(data, sig);
-      buildIndex(data);
       dataSig = sig;
+      await buildIndexAsync(data);
       setStatusOk(data.length);
     } else {
       document.getElementById('dataStatus').textContent = 'โหลดไม่ได้ — กรุณา Refresh';
@@ -4912,12 +5059,12 @@ async function loadData(force=false) {
 //   ชื่อ/STOCK W1 → ยอดเปลี่ยน 12 → 15 หรือคอลัมน์อื่นเปลี่ยน = มองไม่เห็น ไม่ถูกแทนทั้งในแอปและในแคช
 //   (v7.21 เคยเจอแล้ว: คอลัมน์ตำแหน่งย่อยใหม่ไม่ถูกแทน) · วัด ~0.3 วิ ตอน CPU ช้า 4 เท่า (เทียบแปลง CSV 1.3 วิ)
 let dataSig = '';
-function sigOf(rows) {
-  if (!rows || !rows.length) return '';
-  const kix = Object.create(null); let kn = 0;
-  let a = 0x811c9dc5 | 0, b = 0x9747b28c | 0;
-  for (let j = 0; j < rows.length; j++) {
-    const r = rows[j];
+function _sigInit() { return { kix: Object.create(null), kn: 0, a: 0x811c9dc5 | 0, b: 0x9747b28c | 0, j: 0 }; }
+function _sigStep(S, rows, until) {   // false = หมดเวลาช่วงนี้ (ทำต่อจากแถว S.j ได้) · ผลเหมือนทำรวดเดียวทุกบิต
+  let { a, b, kn } = S; const kix = S.kix;
+  for (; S.j < rows.length; S.j++) {
+    if ((S.j & 63) === 0 && performance.now() > until) { S.a = a; S.b = b; S.kn = kn; return false; }
+    const r = rows[S.j];
     for (const k in r) {
       let ki = kix[k]; if (ki === undefined) ki = kix[k] = ++kn;   // คอลัมน์ไหน (ช่องว่างตำแหน่งย่อยถูกลบทิ้ง แต่ละแถวคีย์ไม่เท่ากัน)
       a = Math.imul(a ^ ki, 16777619); b = Math.imul(b ^ (ki + 40503), 0x5bd1e995);
@@ -4926,19 +5073,35 @@ function sigOf(rows) {
     }
     a = Math.imul(a ^ 10, 16777619); b = Math.imul(b ^ 10, 0x5bd1e995);
   }
-  return rows.length + ':' + (a >>> 0).toString(36) + ':' + (b >>> 0).toString(36);
+  S.a = a; S.b = b; S.kn = kn; return true;
 }
-async function fetchAndUpdate() {
-  setStatusDot('syncing');
-  const data = await fetchSheet().catch(()=>null);
-  if (!data || !data.length) { setStatusDot('error'); return; }
-  _catNetDone = true; lastCatFetchAt = Date.now();
-  const sig = sigOf(data);
-  storeCatCache(data, sig);   // เหมือนเดิม = ต่ออายุแคช · ต่าง = เก็บก้อนใหม่
-  if (sig === dataSig) { setStatusOk(data.length); return; }   // เหมือนเดิม — ไม่ต้องสร้าง index ใหม่
-  dataSig = sig;
-  buildIndex(data);
-  setStatusOk(data.length);
+const _sigOut = (S, rows) => rows.length + ':' + (S.a >>> 0).toString(36) + ':' + (S.b >>> 0).toString(36);
+function sigOf(rows) {
+  if (!rows || !rows.length) return '';
+  const S = _sigInit(); _sigStep(S, rows, Infinity); return _sigOut(S, rows);
+}
+async function sigOfAsync(rows) {   // v7.28: ทีละช่วง — ผลตรงกับ sigOf (ลายเซ็นใน IndexedDB ใช้เทียบข้ามกันได้)
+  if (!rows || !rows.length) return '';
+  const S = _sigInit();
+  while (!_sigStep(S, rows, performance.now() + SLICE_MS)) await uiYield();
+  return _sigOut(S, rows);
+}
+let _fauP = null;   // v7.28: โหลดซ้ำซ้อนกัน (เปิดแอป + ตัวจับเวลา) = รอตัวเดียวกัน
+function fetchAndUpdate() {
+  if (_fauP) return _fauP;
+  _fauP = (async () => {
+    setStatusDot('syncing');
+    const data = await fetchSheet().catch(()=>null);
+    if (!data || !data.length) { setStatusDot('error'); return; }
+    _catNetDone = true; lastCatFetchAt = Date.now();
+    const sig = await sigOfAsync(data);   // v7.28: ทีละช่วง
+    storeCatCache(data, sig);   // เหมือนเดิม = ต่ออายุแคช · ต่าง = เก็บก้อนใหม่
+    if (sig === dataSig) { setStatusOk(data.length); return; }   // เหมือนเดิม — ไม่ต้องสร้าง index ใหม่
+    dataSig = sig;
+    await buildIndexAsync(data);   // v7.28: ทีละช่วง · ระหว่างนี้ยิง/ค้นใช้ index เดิม
+    setStatusOk(data.length);
+  })().finally(() => { _fauP = null; });
+  return _fauP;
 }
 
 // v7.27: เดิมโหลดแคตตาล็อกทุก 60 วิ ไม่สนว่ากำลังยิง → หยุดจอ ~1.3 วิ ทุกนาที
@@ -4951,7 +5114,7 @@ function scanBusy() { return Date.now() - lastScanActAt < SCAN_IDLE_MS || !!pend
 function maybeRefreshCatalog() {
   if (document.hidden || navigator.onLine === false) return;
   if (Date.now() - lastCatFetchAt < DATA_POLL_MS) return;
-  if (scanBusy() || _onceP['sheet']) return;   // กำลังยิง / กำลังโหลดอยู่แล้ว — รอบหน้าค่อยดู
+  if (scanBusy() || _onceP['sheet'] || _fauP) return;   // กำลังยิง / กำลังโหลดอยู่แล้ว — รอบหน้าค่อยดู
   fetchAndUpdate();
 }
 ['keydown', 'pointerdown', 'input'].forEach(t => document.addEventListener(t, markScanAct, { capture: true, passive: true }));
@@ -4978,37 +5141,64 @@ async function fetchSheet() {
     const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&tq=${tq}`;
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const rows = parseCsv(await res.text());
+    // v7.28: แปลงทีละช่วง (parseCsvAsync) + ลบช่องตำแหน่งย่อยที่ว่างไปพร้อมกัน (เดิมวนซ้ำอีกรอบ 74 ms)
+    const rows = await parseCsvAsync(await res.text(), r => { for (const k of SYNC_SUB_KEYS) if (r[k] === '') delete r[k]; });
     // v7.21: ช่องสต็อกตำแหน่งย่อยส่วนใหญ่ว่าง — ไม่เก็บช่องว่าง (วัดจริง: แคชในเครื่อง 11.3 → 13.8 ล้านตัวอักษร ถ้าเก็บ · ไม่เก็บ = 11.4)
     //   อ่านด้วย p['STOCK X'] || '0' / parseStock(undefined) = 0 อยู่แล้ว
-    rows.forEach(r => { for (const k of SYNC_SUB_KEYS) if (r[k] === '') delete r[k]; });
     return rows;
   }, 3000);
 }
 
-function buildIndex(data) {
-  allProducts  = data;
-  barcodeIndex = {};
-  productByKey = {};
-  sizeIdx      = {};   // v6.12: CAT SIZE → คีย์สินค้าที่ขนาดเดียวกัน
-  brandIdx     = {};   // v6.28: CAT BRAND → คีย์สินค้า (ใช้ตอนคลังมอบงานเป็นแบรนด์)
-  specialBarcodeMap = {};   // v4.21: reset แล้วสร้างใหม่ (พร้อม remerge ด้านล่าง)
-  data.forEach(row => {
-    const _sz = String(row['CAT SIZE'] || '').trim();   // v6.12
-    if (_sz && _sz !== SIZE_SKIP) (sizeIdx[_sz] = sizeIdx[_sz] || []).push(productKey(row));
-    const _br = String(row['CAT BRAND'] || '').trim();   // v6.28
-    if (_br) (brandIdx[_br] = brandIdx[_br] || []).push(productKey(row));
+// v7.28: สร้าง index ลงตัวแปรชั่วคราว (_idxStep ทีละช่วงได้) แล้วค่อยสลับเข้าของจริงทีเดียว (_idxSwap)
+//   ★ allProducts = สำเนา array — remergeSpecialCatalogs/loadSpecialCatalog push สินค้าพิเศษเข้า allProducts
+//     เดิม allProducts คือ array ตัวเดียวกับที่ fetchSheet คืน (onceFetch แจกตัวเดียวกันให้ทุกคนที่เรียก)
+//     → คนที่สองคิดลายเซ็นทับ array ที่มีสินค้าพิเศษปน = ลายเซ็นเพี้ยน/สินค้าพิเศษซ้ำ
+let _idxGen = 0;
+function _idxInit(data) { return { data, bi: {}, pk: {}, sz: {}, br: {}, j: 0 }; }
+function _idxStep(S, until) {
+  const data = S.data;
+  for (; S.j < data.length; S.j++) {
+    if ((S.j & 127) === 0 && performance.now() > until) return false;
+    const row = data[S.j];
+    const _sz = String(row['CAT SIZE'] || '').trim();   // v6.12: CAT SIZE → คีย์สินค้าที่ขนาดเดียวกัน
+    if (_sz && _sz !== SIZE_SKIP) (S.sz[_sz] = S.sz[_sz] || []).push(productKey(row));
+    const _br = String(row['CAT BRAND'] || '').trim();   // v6.28: CAT BRAND → คีย์สินค้า (ใช้ตอนคลังมอบงานเป็นแบรนด์)
+    if (_br) (S.br[_br] = S.br[_br] || []).push(productKey(row));
     UNITS.forEach(u => {
       const code = String(row[`CODE ${u}`]||'').trim();
       if (code && code !== '0' && code !== '-' && code.length > 3) {
-        if (!barcodeIndex[code]) barcodeIndex[code] = { product: row, unit: u };
+        if (!S.bi[code]) S.bi[code] = { product: row, unit: u };
       }
     });
-    productByKey[productKey(row)] = row;
-  });
-  remergeSpecialCatalogs();  // v4.21: refresh main (ทุก 60 วิ) reset index — ต้อง merge สินค้าพิเศษกลับ ไม่งั้น pickCode/สแกนหาไม่เจอ
+    S.pk[productKey(row)] = row;
+  }
+  return true;
+}
+function _idxSwap(S) {
+  allProducts  = S.data.slice();
+  barcodeIndex = S.bi;
+  productByKey = S.pk;
+  sizeIdx      = S.sz;
+  brandIdx     = S.br;
+  specialBarcodeMap = {};   // v4.21: reset แล้วสร้างใหม่ (พร้อม remerge ด้านล่าง)
+  remergeSpecialCatalogs();  // v4.21: refresh main reset index — ต้อง merge สินค้าพิเศษกลับ ไม่งั้น pickCode/สแกนหาไม่เจอ
+}
+function buildIndex(data) {
+  _idxGen++;   // ตัวที่ทำทีละช่วงค้างอยู่ = ทิ้ง (ของนี้ใหม่กว่า)
+  const S = _idxInit(data); _idxStep(S, Infinity); _idxSwap(S);
   try { if (currentMode === 'start') stRender(); } catch (e) {}   // v7.7: จำนวนมีสต็อกของแต่ละคลังบนหน้าเลือก
   assignBuild(); soldBuild(); renderAssign(); renderDayLoad();   // v6.0: แคตตาล็อกเปลี่ยน → จับคู่รายการแบ่งงานใหม่
+}
+async function buildIndexAsync(data) {   // false = มีตัวที่ใหม่กว่ามาแทนระหว่างทาง
+  const gen = ++_idxGen, S = _idxInit(data);
+  while (!_idxStep(S, performance.now() + SLICE_MS)) { await uiYield(); if (gen !== _idxGen) return false; }
+  _idxSwap(S);
+  await uiYield(); if (gen !== _idxGen) return true;
+  try { if (currentMode === 'start') stRender(); } catch (e) {}
+  assignBuild(); await uiYield();   // แต่ละตัว ≤ 0.1 วิ (วัดจำลองมือถือ) — คั่นให้จอได้หายใจ
+  soldBuild(); await uiYield();
+  renderAssign(); renderDayLoad();   // renderAssign ~0.3 วิ ในหน้านับ (วาดการ์ดมอบงาน + เตือนยอดติดลบ) — แยกช่วงจาก soldBuild
+  return true;
 }
 // นำสินค้าพิเศษ (Colgate/Chaindrite ที่โหลดแล้ว) กลับเข้า index หลัง buildIndex reset
 function remergeSpecialCatalogs() {
@@ -5624,6 +5814,7 @@ function stApplyWh(v) {
   stSetSel('putawayWh', p, main);
   stSetSel('adWh', p, main);
   stSave({ wh: v });
+  adjWarm(v);   // v7.28: ยอดระบบที่เก็บในเครื่องของคลังนี้ อ่านไว้ก่อนเข้าหน้านับ
 }
 function stPickWh(v) { if (!v) return; stApplyWh(v); stRender(); }   // v7.12: เลือกจาก dropdown
 // เปิดแอป: คืนคลังที่เคยเลือก (มีคลังเดียว = เลือกให้เลย)
@@ -7065,7 +7256,7 @@ function loadCountSession(wh) {
   if (!countSession) countSession = { warehouse: wh, startedAt: new Date().toISOString(), items: {}, lastEdit: 0 };
   // Reflect stock source on the main screen + auto-load ERP if configured
   renderStockSrcBar();
-  if (ADJ_STOCK_SHEETS[wh] && !adjStockCache[wh]) loadAdjStock(wh, true);
+  if (ADJ_STOCK_SHEETS[wh] && adjNeedNet(wh) && !adjLoading.has(wh)) loadAdjStock(wh, true);   // v7.28: + ยอดจากเครื่อง · กำลังโหลดอยู่ = ไม่ยิงซ้อน
   if (SPECIAL_WH[wh] && !adjStockCache[wh]) loadSpecial(wh, true);
 }
 
