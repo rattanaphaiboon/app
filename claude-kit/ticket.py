@@ -28,7 +28,7 @@ Claude รับเรื่องอัตโนมัติ (ดู Ticket_App
 key เก็บที่ <โฟลเดอร์งาน>\\Ticket_App\\.claude-key (ห้ามเข้า repo · ห้ามพิมพ์ในแชท)
 
 key ทีมงาน (v2.39 · Surat 08/12) — Claude เครื่องเจ้าของแอปแต่ละคน ทำได้เฉพาะ Ticket/นโยบายของแอปตัวเอง:
-  python tools\\ticket.py join you@rattanaphaiboon.com   # เครื่องทีมงาน: สร้าง key + ส่งคำขอ แล้วบอก Surat ให้อนุมัติ
+  python tools\\ticket.py join you@rattanaphaiboon.com   # เครื่องทีมงาน: สร้าง key แล้วยืนยันเองด้วย Google (รันซ้ำ = เช็คว่าใช้ได้แล้วไหม)
   python tools\\ticket.py team                           # เครื่อง Surat: ดูคำขอ/key ทั้งหมด
   python tools\\ticket.py team ok you@…                  # อนุมัติ (no = ไม่อนุมัติ · del = ถอน key)
 ไฟล์นี้ต้องอยู่ใน <โฟลเดอร์งาน>\\tools\\ · ก๊อปขึ้นเว็บด้วยที่ rattanaphaiboon-app\\claude-kit\\ticket.py (แก้ที่นี่แล้วก๊อปทับ)
@@ -302,22 +302,37 @@ def main(a):
             return
         print('ให้ Claude: บอก Surat สั้นๆ ว่ามีเรื่องค้างอะไร + เสนอวิธีแก้ทีละเรื่อง (ดูรายละเอียด/รูป: python tools\\ticket.py show <T-xxxx>) · แก้เสร็จ live แล้วปิดด้วย ticket.py close <id ข้อ> · อย่าลงมือแก้เองถ้า Surat ยังไม่สั่ง')
         return
-    if cmd == 'join':   # v2.39 เครื่องทีมงานขอ key ของตัวเอง
+    if cmd == 'join':   # v2.40 เครื่องทีมงานขอ key ของตัวเอง แล้วยืนยันเองด้วย Google อีเมลบริษัท (ไม่ต้องรอ Surat)
+        em = a[1].strip().lower() if len(a) > 1 and '@' in a[1] else (open(TEAM_FILE, encoding='utf-8').read().strip() if os.path.exists(TEAM_FILE) else '')
         if os.path.exists(KEY_FILE):
-            sys.exit('เครื่องนี้มี key แล้ว (ลบ %s ก่อนถ้าจะขอใหม่)' % KEY_FILE)
-        if len(a) < 2 or '@' not in a[1]:
+            try:
+                r0 = call(params={'action': 'claudePolicies', 'key': key()}, timeout=60)
+            except Exception as e:
+                sys.exit('เช็ค key ไม่ได้ (เน็ต?): %s' % e)
+            if r0.get('ok'):
+                print('เครื่องนี้ยืนยันแล้ว ใช้งานได้ · รัน ticket.py brief ได้เลย')
+                return
+        if not em:
             sys.exit('ใส่อีเมลบริษัทของเจ้าของเครื่อง: ticket.py join you@rattanaphaiboon.com')
         import platform
+        import webbrowser
         k = secrets.token_urlsafe(40)
-        r = call(body={'action': 'claudeTeamJoin', 'email': a[1].strip().lower(), 'key': k, 'name': a[2] if len(a) > 2 else '', 'pc': platform.node()})
+        r = call(body={'action': 'claudeTeamJoin', 'email': em, 'key': k, 'name': a[2] if len(a) > 2 else '', 'pc': platform.node()})
         if not r.get('ok'):
             sys.exit('ขอ key ไม่ได้: ' + str(r.get('error')))
         os.makedirs(os.path.dirname(KEY_FILE), exist_ok=True)
-        open(TEAM_FILE, 'w', encoding='utf-8').write(a[1].strip().lower())
+        open(TEAM_FILE, 'w', encoding='utf-8').write(em)
         open(KEY_FILE, 'w', encoding='utf-8').write(k)
         if not os.path.exists(OWNER_FILE):
-            open(OWNER_FILE, 'w', encoding='utf-8').write(a[1].strip().lower() + '\n')
-        print('ส่งคำขอแล้ว · บอก Surat ให้อนุมัติ "ticket.py team ok %s" · อนุมัติแล้วรัน ticket.py brief ได้เลย' % a[1].strip().lower())
+            open(OWNER_FILE, 'w', encoding='utf-8').write(em + '\n')
+        link = 'https://rattanaphaiboon.github.io/app/claude-kit/verify.html?c=%s&e=%s' % (r.get('code', ''), urllib.parse.quote(em))
+        try:
+            webbrowser.open(link)
+        except Exception:
+            pass
+        print('ขั้นสุดท้าย: เปิดหน้ายืนยันเครื่องให้แล้ว (ถ้าไม่ขึ้น เปิดลิงก์นี้เอง)')
+        print('  ' + link)
+        print('ให้ Claude: บอกเจ้าของเครื่องให้กด "ลงชื่อเข้าใช้ด้วย Google" ด้วยอีเมล %s ในหน้านั้น (ลิงก์ใช้ได้ 24 ชม.) · ขึ้น "ยืนยันแล้ว" แล้วรัน ticket.py join อีกครั้งเพื่อเช็ค ต้องขึ้น "ยืนยันแล้ว ใช้งานได้" · ไม่ต้องรอ Surat' % em)
         return
     if cmd == 'team':   # v2.39 เครื่อง Surat (key หลัก) ดู/อนุมัติ/ถอน key ทีมงาน
         op = a[1] if len(a) > 1 else 'list'
