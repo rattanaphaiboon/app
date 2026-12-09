@@ -2161,7 +2161,7 @@ const AUTH_CONFIG = {
   usersSheetId: '1M6HdISsLN684qRWyQ73CA4AmUzmYtZaOlffDJXZZIXQ',
   usersSheetName: 'Rattana Users for apps',
 };
-const APP_VERSION = 'v7.28';
+const APP_VERSION = 'v7.29';
 const ALL_WAREHOUSE_ROLE = 4; // role >= 4 sees all warehouses
 
 // ══════════ v5.5: ภาษา ไทย / พม่า / อังกฤษ ══════════
@@ -3232,7 +3232,7 @@ function whNegList(wh) {
   if (m && m.a === a && m.prods === allProducts && m.n === n) return m.list;
   const brand = brandCatWh(wh), seen = new Set(), list = [];
   allProducts.forEach(p => {
-    if (brand ? p._special !== wh : !!p._special) return;
+    if (brand ? !brandProdOf(p, wh) : !!p._special) return;   // v7.29: แคตตาล็อกแบรนด์ใช้ร่วม — _special เป็นของคลังที่โหลดก่อน ดูแบรนด์แทน
     const key = productKey(p);
     if (!key || seen.has(key)) return;
     seen.add(key);
@@ -4652,6 +4652,7 @@ async function loadSpecialCatalog(wh) {
       'QTY CS': fCS, 'QTY BP': fBP, 'QTY PA': fPA, 'QTY EA': 1,
       'UNIT CS': unitCS, 'UNIT BP': String(r[8]||''), 'UNIT PA': String(r[9]||''), 'UNIT EA': String(r[10]||''),
       _special: wh, _code: code, _sku: skuByCode[code] || '',
+      _brand: String(r[11]||'').trim(),   // v7.29: คอลัมน์ L "แบรนด์" (Colgate/Chaindrite) — แคตตาล็อกเป็นไฟล์รวม
     };
     codeMap[code] = p;
     productByKey[productKey(p)] = p;   // คีย์ = รหัสสินค้า → แต่ละรหัสเป็น product แยกกัน
@@ -6923,14 +6924,36 @@ async function loadSold(force) {
   }
 }
 
-function soldBuild() {
+// v7.29: คลังแบรนด์ (Colgate/Chaindrite) ยืมใบขายของคลังแม่ (W3/W2) — เดิมจับคู่กับแคตตาล็อกรวม
+//   เลยมีสินค้าทั่วไปของ W3 (ชาช่า/นิสชิน ฯลฯ) โผล่ใน "ขายออกทั้งคลัง" ของ Colgate (user 9 ธ.ค. ส่งภาพ)
+//   → คลังแบรนด์จับคู่เฉพาะแคตตาล็อกของแบรนด์นั้น (แบบเดียวกับตอนยิง countScan) · คลังอื่นเหมือนเดิม
+//   catWh = คลังที่จะใช้รายการ (แดชบอร์ดส่งคลังของมันเอง) — ไม่ส่ง = คลังในหน้านับ
+//   แคตตาล็อก Colgate/Chaindrite เป็นไฟล์รวมที่ทุกคลังแบรนด์ใช้ร่วม (_special = คลังที่โหลดก่อน ไม่ใช่ของใคร)
+//   → แยกแบรนด์ด้วยคอลัมน์ "แบรนด์" (_brand) เทียบชื่อคลัง (label)
+function brandProdOf(p, wh) {
+  const s = SPECIAL_WH[wh];
+  if (!p || !p._special || !s) return false;
+  return !p._brand || p._brand.toLowerCase() === String(s.label || '').toLowerCase();
+}
+function soldHit(b, catWh) {
+  if (!b) return null;
+  if (brandCatWh(catWh)) {
+    for (const c of [b, b.replace(/^0+/, '')]) {
+      const e = (specialBarcodeMap[c] || []).find(x => brandProdOf(x.product, catWh));
+      if (e) return e;
+    }
+    return null;
+  }
+  return barcodeIndex[b] || barcodeIndex[b.replace(/^0+/, '')] || null;
+}
+function soldBuild(catWh) {
   if (!soldRaw || !allProducts || !allProducts.length) { soldItems = null; sibItems = null; return; }
+  if (catWh === undefined) catWh = (countSession && countSession.warehouse) || '';
   const seen = new Set();
   let miss = 0;
   soldItems = [];
   soldRaw.rows.forEach(r => {
-    let hit = r.b ? barcodeIndex[r.b] : null;
-    if (!hit && r.b) hit = barcodeIndex[r.b.replace(/^0+/, '')];
+    const hit = soldHit(r.b, catWh);
     if (!hit) { miss++; return; }
     const key = productKey(hit.product);
     if (seen.has(key)) return;
@@ -6938,11 +6961,12 @@ function soldBuild() {
     soldItems.push({ key, name: hit.product['PRODUCT NAME'] || r.n, cat: `ขายออก ${dcNum(r.q)}`, qty: r.q });
   });
   soldStat = { total: soldRaw.rows.length, miss };
-  sibBuild();
+  sibBuild(catWh);
 }
 // v6.12: ไล่หาสินค้าที่ CAT SIZE ตรงกับของที่ขายออก (ไม่นับตัวที่ขายออกเอง)
-function sibBuild() {
+function sibBuild(catWh) {
   sibItems = [];
+  const brand = brandCatWh(catWh);   // v7.29: คลังแบรนด์ = พี่น้องขนาดเดียวกันต้องอยู่แคตตาล็อกแบรนด์เดียวกัน
   if (!soldItems || !soldItems.length) return;
   const have = new Set(soldItems.map(i => i.key));
   const done = new Set();
@@ -6958,7 +6982,7 @@ function sibBuild() {
       if (have.has(k)) return;
       have.add(k);
       const q = productByKey[k];
-      if (!q) return;
+      if (!q || (brand && !brandProdOf(q, catWh))) return;
       sibItems.push({ key: k, name: q['PRODUCT NAME'] || '', cat: `ขนาดเดียวกับ ${it.name}`, sib: 1 });
     });
   });
@@ -6981,7 +7005,7 @@ function stockAll() {
       && m.adj === adjStockCache[wh] && m.put === putawaySummary) return m.items;
   const brand = brandCatWh(wh), items = [], seen = new Set();
   allProducts.forEach(p => {
-    if (brand ? p._special !== wh : !!p._special) return;
+    if (brand ? !brandProdOf(p, wh) : !!p._special) return;   // v7.29: แคตตาล็อกแบรนด์ใช้ร่วม — _special เป็นของคลังที่โหลดก่อน ดูแบรนด์แทน
     const key = productKey(p);
     if (!key || seen.has(key)) return;
     const st = productStock(p);
@@ -10336,7 +10360,7 @@ function dashWhPick() {
 }
 function dashCtxOf(wh) {
   if (!wh) return null;
-  if (wh === soldWhOf()) {   // คลังเดียวกับแท็บนับ = ใช้ของกลางที่โหลดไว้แล้ว ไม่ต้องยิงซ้ำ
+  if (wh === soldWhOf() && !brandCatWh(countSession && countSession.warehouse)) {   // v7.29: หน้านับเป็นคลังแบรนด์ = ของกลางกรองแบรนด์แล้ว ไม่ใช่ของคลังแม่ · คลังเดียวกับแท็บนับ = ใช้ของกลางที่โหลดไว้แล้ว ไม่ต้องยิงซ้ำ
     return soldAll().length
       ? { wh, day: (soldRaw && soldRaw.day) || '', soldItems, sibItems, assignIdx, all: soldAll() }
       : null;
@@ -10344,7 +10368,7 @@ function dashCtxOf(wh) {
   return _dashCtx[wh] || null;
 }
 async function dashCtxLoad(wh) {
-  if (!wh || wh === soldWhOf() || _dashCtx[wh] || _dashCtxWant === wh) return;
+  if (!wh || (wh === soldWhOf() && !brandCatWh(countSession && countSession.warehouse)) || _dashCtx[wh] || _dashCtxWant === wh) return;
   if (SPECIAL_WH[wh]) return;   // v6.65: คลังย่อยไม่มีแท็บแบ่งงาน/ใบขาย (gviz จะคืนแท็บแรกมาผิด ๆ)
   adjEnsure(wh);   // v6.77: แบ่งงานราย Vendor กรองด้วยสต็อกของคลังนี้
   _dashCtxWant = wh;
@@ -10353,7 +10377,7 @@ async function dashCtxLoad(wh) {
     // ★ ตัวสร้างดัชนีเขียนลงตัวแปรกลาง → สลับเข้า-ออกชั่วคราว
     //   ปลอดภัยเพราะ soldBuild/assignBuild ทำงาน sync ล้วน ไม่มี await คั่นกลาง
     const bk = { soldRaw, soldItems, sibItems, soldStat, assignRows, assignKind, assignWh, assignIdx, assignOwner };
-    soldRaw = raw; soldBuild();
+    soldRaw = raw; soldBuild(wh);   // v7.29: กรองตามคลังของแดชบอร์ด ไม่ใช่คลังในหน้านับ
     assignRows = asg.rows; assignKind = asg.kind; assignWh = wh; assignBuild();
     _dashCtx[wh] = { wh, day: raw.day || '', soldItems, sibItems, assignIdx, all: soldAll() };
     ({ soldRaw, soldItems, sibItems, soldStat, assignRows, assignKind, assignWh, assignIdx, assignOwner } = bk);
