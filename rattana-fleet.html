@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Rattana Fleet v2.11</title>
+<title>Rattana Fleet v2.13</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{
@@ -329,7 +329,7 @@ body.dark .dot.end{border-color:#fff}
 <!-- ===== หน้า 1: รายการรถ ===== -->
 <div id="listView" class="view hidden">
   <header>
-    <span class="logo-text">RATTANA <span>FLEET</span></span><span class="ver">v2.11</span>
+    <span class="logo-text">RATTANA <span>FLEET</span></span><span class="ver">v2.13</span>
     <div class="hdr-right">
       <button class="icon-btn" id="btnRefresh" onclick="loadDay(true)" title="ดึงข้อมูลล่าสุด">⟳</button>
       <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="สลับธีม">🌙</button>
@@ -485,7 +485,7 @@ function renderDateBar() {
 // ---------- โหลดข้อมูล ----------
 // จำข้อมูลรายวันล่าสุดไว้ในเครื่อง (ต่อผู้ใช้ เก็บ 3 วันล่าสุด) เปิดแอปครั้งถัดไปเห็นทันที แล้วค่อยอัปเดตตามหลัง
 const DAY_CACHE_KEY = 'rattana_fleet_days_v1';
-function myEmail() { try { return decodeJwtPayload(getIdToken()).email || ''; } catch (e) { return ''; } }
+function myEmail() { try { return (readToken() || {}).email || ''; } catch (e) { return ''; } }
 function readDayCache(date) {
   try { const c = JSON.parse(localStorage.getItem(DAY_CACHE_KEY)); return c && c.email === myEmail() && c.days[date] || null; } catch (e) { return null; }
 }
@@ -571,7 +571,7 @@ async function api(action, payload = {}) {
     if (!j) throw lastErr;
     if (!j.ok) {
       const e = Object.assign(new Error(j.error || 'เกิดข้อผิดพลาด'), { code: j.code });
-      if (e.code === 'AUTH' || e.code === 'NO_USER') { sessionStorage.removeItem(TOKEN_KEY); showLogin(e.message); }
+      if (e.code === 'AUTH' || e.code === 'NO_USER') { clearToken(); showLogin(e.message); }
       throw e;
     }
     return j.data;
@@ -586,7 +586,11 @@ function decodeJwtPayload(token) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return JSON.parse(new TextDecoder('utf-8').decode(bytes));
 }
-function getIdToken() { try { const o = JSON.parse(sessionStorage.getItem(TOKEN_KEY)); if (o && o.exp - 60000 > Date.now()) return o.t; } catch (e) {} return null; }
+// จำการเข้าสู่ระบบในเครื่อง 7 วัน (บัตรเข้าใช้จากหลังบ้าน) · ปิดแท็บแล้วเปิดใหม่ไม่ต้องล็อกอินซ้ำ
+function readToken() { try { const o = JSON.parse(localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY)); if (o && o.exp - 60000 > Date.now()) return o; } catch (e) {} return null; }
+function getIdToken() { const o = readToken(); return o ? o.t : null; }
+function saveToken(o) { try { localStorage.setItem(TOKEN_KEY, JSON.stringify(o)); } catch (e) { sessionStorage.setItem(TOKEN_KEY, JSON.stringify(o)); } }
+function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (e) {} sessionStorage.removeItem(TOKEN_KEY); }
 function checkRattanaSession() { try { const p = JSON.parse(localStorage.getItem('rattana_session')); return p && p.data && p.data.email && Date.now() < p.exp ? p.data : null; } catch (e) { return null; } }
 function loadGsi() {
   return new Promise((res, rej) => {
@@ -642,10 +646,12 @@ function gateCheck() {
   const go = () => { try { if (window.RattanaGate) window.RattanaGate.check(e); } catch (_) {} };
   if (window.RattanaGate) go(); else window.addEventListener('load', go, { once: true });
 }
-function onCredential(r) {
+async function onCredential(r) {
   try {
     const p = decodeJwtPayload(r.credential);
-    sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ t: r.credential, exp: p.exp * 1000 }));
+    saveToken({ t: r.credential, exp: p.exp * 1000, email: p.email });
+    // แลก Google token เป็นบัตรเข้าใช้ 7 วัน (หลังบ้านเก่าที่ยังไม่มีบัตร = ใช้ Google token ไปก่อน)
+    try { const me = await api('me'); if (me && me.session) saveToken({ t: me.session, exp: me.sessionExp, email: me.email || p.email }); } catch (e) { if (e.code === 'AUTH' || e.code === 'NO_USER') return; }
     gateCheck();
     showScreen('list');
     loadDay(false);
@@ -655,7 +661,7 @@ function logout() {
   if (DEMO) { showToast('โหมดตัวอย่าง ไม่ต้องออกจากระบบ'); return; }
   try { localStorage.removeItem(DAY_CACHE_KEY); } catch (e) {}
   TRACKS = {};
-  sessionStorage.removeItem(TOKEN_KEY);
+  clearToken();
   if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
   showLogin();
 }
@@ -879,12 +885,13 @@ function showDetail(reg, noPush) {
       </div>
     </div></div>
 
+    <div><!-- กรอบจอดอยู่ + ตัวเลข รวมเป็นแถวเดียว (จอคอม: แผนที่อยู่แถวที่ 3 ของ #detail) -->
     <div id="parkNow"></div>
     <div class="stat-grid">
       <div class="stat-card"><div class="s-label">ระยะทาง</div><div class="s-value">${fmtKm(d.km)}</div><div class="s-sub">กม.</div></div>
       <div class="stat-card"><div class="s-label">เที่ยววิ่ง</div><div class="s-value">${d.trips}</div><div class="s-sub">${d.idle ? `ดับเครื่อง ${d.moves} · ติดเครื่อง ${d.idle}` : 'เที่ยว (ไม่นับติดเครื่องที่เดิม)'}</div></div>
       <div class="stat-card ${stops.length ? 'danger' : ''}"><div class="s-label">จอดเกิน 1 ชม.</div><div class="s-value">${stops.length}</div><div class="s-sub">จุด</div></div>
-    </div>
+    </div></div>
 
     <div class="card map-card">
       <div class="card-head">แผนที่การวิ่ง <span class="tl-sub" style="font-weight:500" id="mapInfo">กำลังโหลด…</span></div>
