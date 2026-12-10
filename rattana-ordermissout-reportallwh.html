@@ -10,7 +10,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="om-icon-192.png">
   <link rel="apple-touch-icon" sizes="192x192" href="om-icon-192.png">
   <link rel="manifest" href="om-manifest.json">
-  <title>Rattana OM Report v10.145.0</title>
+  <title>Rattana OM Report v10.146.0</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
@@ -618,6 +618,8 @@
     .smo .tl-tot.smo-pr{font-weight:700;color:var(--muted)}
     .smo .tl-tot.smo-pr.lat{background:rgba(252,183,15,.12)}
     .smo-rest .tl-n{color:var(--muted,#6b7896);font-style:italic}
+    .smo-ok{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;background:#e8f7ee;color:#1e8449;font-size:10.5px;font-weight:600;vertical-align:1px}
+    .smo-src{font-size:11.5px;color:var(--muted,#6b7896);margin:4px 0 6px}
     .smo-none{color:var(--muted)!important;font-weight:400!important;font-size:12px}
     @media (max-width:520px){.smo-c{width:70px}}
 </style>
@@ -683,7 +685,7 @@
 <header>
   <div class="header-row1">
     <button id="sidebarToggle" onclick="toggleSidebar()" title="ซ่อน/แสดง Sidebar">☰</button>
-    <div class="logo-text">Rattana <span>OM Report</span> <span class="ver-badge">v10.145.0 · 2026-12-10</span></div>
+    <div class="logo-text">Rattana <span>OM Report</span> <span class="ver-badge">v10.146.0 · 2026-12-10</span></div>
     <button class="icon-btn" id="btnRefresh" onclick="refreshData()" title="รีเฟรชข้อมูล">↻</button>
     <button class="icon-btn" id="btnDark" onclick="toggleDark()" title="Dark mode">🌙</button>
     <button class="icon-btn" onclick="exportExcel()" title="Export Excel">📥</button>
@@ -2702,6 +2704,13 @@ function loadDetail(code) {
     .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
     .catch(e => { delete _detailCache[n]; throw e; });
 }
+const _skuAllCache = {};
+function loadSkuAll(code) {   // ยอดรายเดือนทุกสินค้าในแบรนด์ (ปี 68 ชีต Y68 · ปี 69 ชีตพนักงานขาย)
+  const n = String(detailShard(code)).padStart(2, '0');
+  return _skuAllCache[n] = _skuAllCache[n] || fetch(`om-drop-skuall/${n}.json`, { cache: 'no-cache' })
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .catch(e => { delete _skuAllCache[n]; throw e; });
+}
 async function skuMonthLoad(mains, bi, brand, items) {
   const box = document.getElementById('skuMonth');
   try {
@@ -2717,7 +2726,22 @@ async function skuMonthLoad(mains, bi, brand, items) {
       Object.entries(x.k || {}).forEach(([pi, arr]) => { sku[pi] = add(sku[pi], arr); });
     });
     if (!all) { box.innerHTML = '<div class="smo-load">ไม่มียอดรายเดือนของแบรนด์นี้</div>'; return; }
-    window._skuMonth = { brand, months, all, sku, names: Object.fromEntries(items.map(it => [it.pi, it.name])), order: items.map(it => String(it.pi)).filter(pi => sku[pi]), pick: '' };
+    // ทุกสินค้าในแบรนด์ จากชีต (ถ้าโหลดไม่ได้ ใช้แบบเดิม)
+    let sh = null;
+    try {
+      const G = await Promise.all(mains.map(loadSkuAll));
+      sh = {};
+      G.forEach((F, i) => {
+        const x = (F.s[mains[i]] || {})[bi]; if (!x) return;
+        Object.entries(x).forEach(([pj, cells]) => {
+          const nm = F.p[pj];
+          const a = sh[nm] = sh[nm] || [0, 1, 2, 3].map(() => months.map(() => 0));
+          cells.forEach(([k, e68, e69, c68, c69]) => { a[0][k] += e68; a[1][k] += e69; a[2][k] += c68; a[3][k] += c69; });
+        });
+      });
+      if (!Object.keys(sh).length) sh = null;
+    } catch (e) { sh = null; }
+    window._skuMonth = { brand, months, all, sku, sh, names: Object.fromEntries(items.map(it => [it.pi, it.name])), order: items.map(it => String(it.pi)).filter(pi => sku[pi]), pick: '' };
     skuMonthRender();
   } catch (e) {
     box.innerHTML = `<div class="smo-load" style="color:var(--danger)">โหลดยอดรายเดือนไม่สำเร็จ (${escHtml(e.message)})</div>`;
@@ -2783,6 +2807,27 @@ function skuMonthRender() {
   const prodsShown = M.pick ? [M.pick] : M.order;
   const cellv = (cs, ex, cls) => `<span class="smo-c ${cls}"><b>${cs ? fcs(cs) : '–'}</b><small>${ex ? fmt(ex) + ' บ.' : ''}</small></span>`;
   let tl = '<div class="tl-wrap"><div class="tl-line"></div>';
+  // ── มีข้อมูลทุกสินค้าจากชีต: แสดงชื่อสินค้าครบทุกตัวที่ซื้อในเดือนนั้น ──
+  const S = M.sh, pickName = M.pick ? M.names[M.pick] : '';
+  const plist = S ? Object.keys(S).filter(nm => !pickName || nm === pickName)
+    .sort((a, b) => (sum(S[a][1]) - sum(S[a][0])) - (sum(S[b][1]) - sum(S[b][0]))) : [];
+  if (plist.length) {
+    const T = [0, 1, 2, 3].map(k => lab.map((_, i) => plist.reduce((x, nm) => x + S[nm][k][i], 0)));
+    const okTag = nm => sum(S[nm][1]) - sum(S[nm][0]) >= 0 ? ' <span class="smo-ok">ยอดไม่ตก</span>' : '';
+    tl = '<div class="smo-src">รายการสินค้า: ปี 68 จากชีต Y68 · ปี 69 จากชีตพนักงานขาย</div>' + tl;
+    for (let i = n - 1; i >= 0; i--) {
+      if (!T[0][i] && !T[1][i] && !T[2][i] && !T[3][i]) continue;   // แสดงเฉพาะเดือนที่มีการซื้อ
+      const d = T[1][i] - T[0][i], isLat = i === n - 1;
+      const chg = T[1][i] === 0 && !T[3][i] ? '<span class="smo-chg stop">ปี 69 ไม่ซื้อ</span>'
+        : `<span class="smo-chg ${d < 0 ? 'dn' : 'up'}">${d > 0 ? '+' : ''}${fmt(d)} บ.</span>`;
+      const rows = plist.map(nm => { const x = S[nm]; return x[0][i] || x[1][i] || x[2][i] || x[3][i] ? `<div class="tl-r smo-pr"><span class="tl-n" title="${escHtml(nm)}">${escHtml(nm)}${okTag(nm)}</span>${cellv(x[3][i], x[1][i], 'y69')}${cellv(x[2][i], x[0][i], 'y68')}</div>` : ''; }).join('');
+      tl += `<div class="tl-m"><div class="tl-dot${isLat ? ' lat' : ''}"></div>
+        <div class="tl-mh">${lab[i]}${isLat ? ' <span class="tl-tag">ล่าสุด</span>' : ''}${chg}</div>
+        <div class="tl-box"><div class="tl-r smo-pr smo-hd"><span class="tl-n"></span><span class="smo-c y69">ปี 69</span><span class="smo-c y68">ปี 68</span></div>
+          ${rows}
+          <div class="tl-tot smo-pr ${isLat ? 'lat' : ''}"><span class="tl-n">${M.pick ? 'รวม' : 'รวมทั้งแบรนด์'}</span>${cellv(T[3][i], T[1][i], 'y69')}${cellv(T[2][i], T[0][i], 'y68')}</div></div></div>`;
+    }
+  } else
   for (let i = n - 1; i >= 0; i--) {
     if (!e68[i] && !e69[i] && !c68[i] && !c69[i]) continue;   // แสดงเฉพาะเดือนที่มีการซื้อ
     const d = e69[i] - e68[i], isLat = i === n - 1;
