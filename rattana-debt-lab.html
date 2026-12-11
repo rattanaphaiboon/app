@@ -19,6 +19,7 @@
     if (o && String(o.method || '').toUpperCase() === 'POST'){
       var b = {}; try { b = JSON.parse(o.body); } catch (e) {}
       var by = b.byName || 'ทดลอง', S = get();
+      if (/^(vapidKey|savePushSub|pushTest)$/.test(b.action)) return of(u, o);   // แจ้งเตือนเด้ง: ส่งจริง (ไม่เขียนชีต เก็บแค่ที่อยู่เครื่องในสคริปต์)
       if (b.action === 'storeSave'){ (b.rows || []).forEach(function(r){ S[r.doc] = Object.assign({}, r, { ts: now(), by: by, ack: '', ackBy: '', ackTs: '' }); }); put(S); return ok(); }
       if (b.action === 'storeAck'){ var x = S[b.doc]; if (!x) return ok({ ok: false, error: 'ไม่พบบิล' }); x.ack = b.to === 'ok' ? 'รับทราบ' : 'ไม่รับทราบ'; x.ackBy = by; x.ackTs = now(); put(S); return ok({ by: by, at: x.ackTs }); }
       if (b.action === 'storeUnack'){ if (S[b.doc]){ S[b.doc].ack = ''; S[b.doc].ackBy = ''; S[b.doc].ackTs = ''; put(S); } return ok(); }
@@ -8859,7 +8860,7 @@ function storeRefresh(){
 })();
 </script>
 <script>window.STORE_BELL_POLL = 10000;
-/* ── 🔔 แจ้งเตือนจ่ายหน้าร้าน (เฉพาะฝ่ายบัญชี) — แบบเดียวกับกระดิ่งแอปแก้บิล ──
+/* ── 🔔 แจ้งเตือนจ่ายหน้าร้าน (เฉพาะฝ่ายบัญชี) — แบบเดียวกับกระดิ่งแอปแก้บิล · v2: เด้งแม้ปิดแอป (Web Push) ──
    ปุ่มกระดิ่งบนหัวแอป: จุดเขียว = เปิดแจ้งเตือนเด้งแล้ว · เลขแดง = รายการจ่ายหน้าร้านที่ยังไม่ได้ดู
    เช็ครายการใหม่ทุก 1 นาทีระหว่างเปิดแอป (อยู่แท็บอื่น/ย่อจอไว้ก็เด้ง) · กดรายการ = ไปแถบม่วงในขายเชื่อ */
 (function(){
@@ -8922,7 +8923,9 @@ function storeRefresh(){
   }
   function renderPanel(){
     const seen = ls(SEEN_KEY), L = items(), p = perm();
-    const push = p === 'granted' ? `<div class="sbp-push ok">🔔 แจ้งเตือนเด้งเปิดอยู่ · เด้งระหว่างเปิดแอปไว้ (อยู่แท็บอื่นหรือย่อจอก็เด้ง)</div>`
+    const push = p === 'granted' ? (pushOk
+          ? `<div class="sbp-push ok">🔔 แจ้งเตือนเด้งเปิดอยู่ · ปิดแอปก็เด้ง<button onclick="storeBellTest()">ทดสอบ</button></div>`
+          : `<div class="sbp-push ok">🔔 แจ้งเตือนเด้งเปิดอยู่ · กำลังผูกเครื่องนี้ให้เด้งตอนปิดแอป…</div>`)
       : p === 'denied' ? `<div class="sbp-push no">เบราว์เซอร์บล็อกแจ้งเตือนไว้ · กดรูปแม่กุญแจข้างช่องที่อยู่เว็บ แล้วเปิด "การแจ้งเตือน"</div>`
       : p === 'unsupported' ? `<div class="sbp-push no">เบราว์เซอร์นี้ไม่รองรับแจ้งเตือนเด้ง</div>`
       : `<div class="sbp-push no">ยังไม่เปิดแจ้งเตือนเด้ง<button onclick="storeBellAsk()">เปิดแจ้งเตือน</button></div>`;
@@ -8945,7 +8948,7 @@ function storeRefresh(){
   window.storeBellAsk = async function(){
     if (!('Notification' in window)) return;
     const r = await Notification.requestPermission();
-    if (r === 'granted'){ pop('🔔 เปิดแจ้งเตือนแล้ว', 'มีเซลล์กด "จ่ายหน้าร้าน" จะเด้งแบบนี้', ''); showToast('เปิดแจ้งเตือนแล้ว', 'success'); }
+    if (r === 'granted'){ pop('🔔 เปิดแจ้งเตือนแล้ว', 'มีเซลล์กด "จ่ายหน้าร้าน" จะเด้งแบบนี้ (ปิดแอปก็เด้ง)', ''); showToast('เปิดแจ้งเตือนแล้ว', 'success'); pushRegister(true); }
     render();
   };
   window.storeBellReadAll = function(){ const s = ls(SEEN_KEY); items().forEach(x => s.add(keyOf(x))); lsPut(SEEN_KEY, s); render(); };
@@ -8972,6 +8975,53 @@ function storeRefresh(){
     });
     lsPut(NOTI_KEY, done);   // เปิดเครื่องครั้งแรก = จำของเดิมไว้ ไม่เด้งย้อนหลังทีเดียวหลายอัน (ยังขึ้นเลขแดงที่กระดิ่ง)
   }
+  // ── เด้งแม้ปิดแอป: ผูกเครื่องนี้กับหลังบ้าน (Web Push) แบบแอปแก้บิล ──
+  let pushOk = false, pushBusy = false, pushFail = 0;
+  const b64uToBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+  const bytesToB64u = b => btoa(String.fromCharCode(...new Uint8Array(b || []))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  async function gas(body){
+    const r = await fetch(CONFIG.storeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign(body, { email: currentUser ? (currentUser.email || '') : '' })) });
+    const j = await r.json(); if (!j || j.ok === false) throw new Error((j && j.error) || 'ไม่สำเร็จ'); return j;
+  }
+  async function pushRegister(force){
+    if (pushBusy || !on() || perm() !== 'granted' || !('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    pushBusy = true;
+    try {
+      const page = location.pathname.split('/').pop() || 'rattana-debt.html';
+      const reg = await navigator.serviceWorker.register('store-sw.js', { scope: './' + page });
+      if (!reg.active) await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 10000))]);
+      let key = localStorage.getItem('storeVapid');
+      if (!key || force) { key = (await gas({ action: 'vapidKey' })).key; localStorage.setItem('storeVapid', key); }
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && bytesToB64u(sub.options && sub.options.applicationServerKey) !== key) { await sub.unsubscribe().catch(() => {}); sub = null; }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(key) });
+      const lk = 'storePushSub:' + (currentUser && currentUser.email), last = JSON.parse(localStorage.getItem(lk) || '{}');
+      if (force || last.endpoint !== sub.endpoint || Date.now() - (last.t || 0) > 86400000) {
+        await gas({ action: 'savePushSub', endpoint: sub.endpoint });
+        localStorage.setItem(lk, JSON.stringify({ endpoint: sub.endpoint, t: Date.now() }));
+      }
+      pushOk = true;
+    } catch (e) { pushFail++; console.warn("[storePush]", e); }
+    finally { pushBusy = false; render(); }
+  }
+  window.storeBellTest = async function(){
+    showToast('ส่งทดสอบแล้ว · ปิดแอปลูกหนี้ภายใน 15 วินาที แล้วรอดูมุมขวาล่าง', 'info');
+    try { const j = await gas({ action: 'pushTest', delay: 20 }); if (!j.sent) showToast('ยังไม่ได้ผูกเครื่องนี้ — ลองปิดแล้วเปิดแอปใหม่', 'warning'); }
+    catch (e) { showToast('ทดสอบไม่สำเร็จ: ' + e.message, 'error'); }
+  };
+  try {
+    navigator.serviceWorker && navigator.serviceWorker.addEventListener('message', e => {
+      const d = e.data || {};
+      if (d.type === 'store-refresh') { storeLoad(); return; }
+      if (d.type === 'store-open') { const m = String(d.link || '').match(/[?&]store=([^&#]+)/); window.focus(); if (m) storeBellOpen(decodeURIComponent(m[1])); }
+    });
+  } catch (e) {}
+  // เปิดจากการกดแจ้งเตือน (แอปปิดอยู่) → ?store=เลขบิล
+  const openDoc = (location.search.match(/[?&]store=([^&#]+)/) || [])[1];
+  if (openDoc) { const t = setInterval(() => { if (on() && typeof storeList === 'function' && storeList().length) { clearInterval(t); storeBellOpen(decodeURIComponent(openDoc)); history.replaceState(null, '', location.pathname); } }, 1500); setTimeout(() => clearInterval(t), 60000); }
+  setInterval(() => { if (!pushOk && pushFail < 3) pushRegister(false); }, 15000);
+
   // ผูกกับรอบโหลดเดิม: storeLoad เสร็จ → อัปเดตกระดิ่ง + เด้งรายการใหม่
   const _sl = storeLoad;
   storeLoad = async function(){ const v = await _sl.apply(this, arguments); try { notifyNew(); render(); } catch (e) { console.warn('[storeBell]', e); } return v; };
