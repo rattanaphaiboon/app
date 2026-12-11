@@ -15,7 +15,7 @@
      อีเมลไม่อยู่ใน Users Sheet / แอปที่ไม่ได้ตั้งไว้ = ไม่บัง */
 (function () {
   if (window.RattanaGate) return;
-  var VER = 'v1.7';   /* v1.7 ใส่ทั้ง min_role และ allowed_depts = ผ่านข้อใดข้อหนึ่งก็เข้าได้ (Surat 2026-12-08) · v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
+  var VER = 'v1.8';   /* v1.8 Role ล่าสุดจากชีต Users เขียนกลับ session กลาง (rattana_session) เมื่อไม่ตรง แอปเปิดครั้งถัดไปได้สิทธิ์ใหม่ ไม่ต้องออกแล้วเข้าใหม่ (Surat 2026-12-11 · T-0105) · v1.7 ใส่ทั้ง min_role และ allowed_depts = ผ่านข้อใดข้อหนึ่งก็เข้าได้ (Surat 2026-12-08) · v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
   var API = 'https://script.google.com/macros/s/AKfycby84X40inD9qNolqDB2M-iIC4MufFMD5VQAubf_iwZGb77FRWRx-ij04xzIx5DCP32_hQ/exec';
   var OA = 'https://line.me/R/ti/p/@869ayfup', KEY = 'rattana_gate_v3', busy = false, last = '', queued = null, blockedFor = '', gateEl = null, cssEl = null;
   function ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -159,6 +159,25 @@
     if (!j.reg) { block(e, 'reg'); return; }
     unblock();
   }
+  /* v1.8 เขียน Role/แผนก ล่าสุดกลับ session กลาง · เฉพาะผลสดจากหลังบ้าน · อีเมลตรงกัน · role > 0 · ต่างจากเดิมเท่านั้น
+     ไม่รู้ Role (0) / ไม่มี session / หมดอายุ = ไม่แตะ · ไม่เปลี่ยนวันหมดอายุ ไม่เด้งใครออก */
+  function syncRole(e, j) {
+    try {
+      var role = parseInt(j && j.role, 10) || 0; if (role <= 0) return;
+      var raw = ls('rattana_session'); if (!raw) return;
+      var p = JSON.parse(raw); if (!p || !p.data || typeof p.data !== 'object') return;
+      if (p.exp && Date.now() > p.exp) return;
+      if (String(p.data.email || '').replace(/\s+/g, '').toLowerCase() !== e) return;
+      var ch = false;
+      if ((parseInt(p.data.role, 10) || 0) !== role) { p.data.role = role; ch = true; }
+      var ds = Array.isArray(j.depts) ? j.depts : [];
+      if (ds.length === 1 && String(ds[0] || '').trim() && String(p.data.dept || '').trim() !== String(ds[0]).trim()) { p.data.dept = String(ds[0]).trim(); ch = true; }
+      if (!ch) return;
+      localStorage.setItem('rattana_session', JSON.stringify(p));
+      try { if (ls('rattanaUser')) { var q = JSON.parse(ls('rattanaUser')); if (q && q.data && String(q.data.email || '').replace(/\s+/g, '').toLowerCase() === e) localStorage.setItem('rattanaUser', JSON.stringify(p)); } } catch (x) {}
+      try { console.log('[RattanaGate ' + VER + '] อัปเดตสิทธิ์จากชีต → Role ' + role); } catch (x) {}
+    } catch (x) {}
+  }
   function check(e, force) {
     e = String(e || '').replace(/\s+/g, '').toLowerCase();
     if (!e) return;
@@ -176,6 +195,7 @@
         if (!j || !j.ok) return;   /* ตอบผิดปกติ = ไม่บัง (หรือใช้ผลเดิม) */
         var keep = { reg: !!j.reg, apps: cleanApps(j.apps), role: j.role, depts: j.depts, rules: j.rules };
         cacheSet(e, keep);
+        syncRole(e, keep);   /* v1.8 */
         apply(e, keep);
         var m = document.getElementById('rtGateMsg'), g = document.getElementById('rtGate');
         if (m && force && g && g.getAttribute('data-kind') === 'reg') { m.className = 'g-msg is-warn'; m.textContent = 'ยังไม่พบการลงทะเบียน ถ้าเพิ่งกรอก รอสัก 1 นาทีแล้วกดอีกครั้ง'; }
