@@ -1,4 +1,4 @@
-/* Voice For Ads v1.1 — frontend. All API keys stay on the server. */
+/* Voice For Ads v1.2 — frontend. All API keys stay on the server. */
 (() => {
   'use strict';
   const UI = window.RattanaUI;
@@ -167,7 +167,7 @@
     $$('[data-page]').forEach((s) => { s.hidden = s.dataset.page !== target; });
     $$('[data-nav]').forEach((a) => (a.dataset.nav === target ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
     UI.menuOpen(false);
-    document.title = `${MENU.find((m) => m.page === target).label} · Voice For Ads v1.1`;
+    document.title = `${MENU.find((m) => m.page === target).label} · Voice For Ads v1.2`;
     loaders[target]?.();
     window.scrollTo({ top: 0 });
   }
@@ -935,7 +935,7 @@
   async function reloadBoot() { S.boot = await api('/api/bootstrap'); renderVoiceGrid(); }
 
 
-  const PROVIDER_LABEL = { gemini: 'Google Gemini (ฟรี)', azure: 'Microsoft Azure (ฟรี)', elevenlabs: 'ElevenLabs (เสียเงิน)' };
+  const PROVIDER_LABEL = { gemini: 'Google Gemini (ฟรี)', azure: 'Microsoft Azure (ฟรี)', elevenlabs: 'ElevenLabs (ฟรี ห้ามใช้เชิงพาณิชย์)' };
   const signed = (n) => `${Number(n) > 0 ? '+' : ''}${Number(n) || 0}%`;
 
   loaders.voices = () => {
@@ -979,7 +979,7 @@
     const form = `<form class="rv-form-grid" id="voiceForm" onsubmit="return false">
       <div class="rt-field rv-span2"><label for="vf_name">ชื่อเสียงที่พนักงานเห็น <span class="rt-req">*</span></label><input class="rt-input rv-full" id="vf_name" maxlength="80" value="${esc(v.name || '')}" placeholder="เช่น ผู้หญิงเสียงสดใส"></div>
       <div class="rt-field rv-span2"><label for="vf_desc">คำอธิบาย</label><input class="rt-input rv-full" id="vf_desc" maxlength="200" value="${esc(v.description || '')}"></div>
-      <div class="rt-field"><label for="vf_provider">ผู้ให้บริการเสียง</label><select class="rt-select rv-full" id="vf_provider" data-rt-native><option value="gemini">Google Gemini (ฟรี)</option><option value="azure">Microsoft Azure (ฟรี ต้องใช้บัตรสมัคร)</option><option value="elevenlabs">ElevenLabs (เสียเงิน)</option></select></div>
+      <div class="rt-field"><label for="vf_provider">ผู้ให้บริการเสียง</label><select class="rt-select rv-full" id="vf_provider" data-rt-native><option value="gemini">Google Gemini (ฟรี)</option><option value="azure">Microsoft Azure (ฟรี ต้องใช้บัตรสมัคร)</option><option value="elevenlabs">ElevenLabs (ฟรี ห้ามใช้เชิงพาณิชย์)</option></select></div>
       <div class="rt-field"><label for="vf_gender">เพศผู้ประกาศ</label><select class="rt-select rv-full" id="vf_gender" data-rt-native><option value="female">ผู้หญิง (ค่ะ)</option><option value="male">ผู้ชาย (ครับ)</option></select></div>
       <div class="rt-field rv-span2"><label for="vf_id" id="vf_id_label">ชื่อเสียง <span class="rt-req">*</span></label>
         <div class="rv-row"><input class="rt-input rv-full" id="vf_id" maxlength="80" value="${esc(v.provider_voice_id || '')}">
@@ -1055,7 +1055,7 @@
       row(h.scriptProvider !== 'template', 'AI เขียนสคริปต์', h.scriptProvider === 'gemini' ? `Google Gemini (ฟรี) · โมเดล ${esc(h.geminiModel)}` : h.scriptProvider === 'openai' ? `OpenAI · โมเดล ${esc(h.openaiModel)}` : 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY · ตอนนี้เขียนจากแม่แบบ (ไม่ใช้ AI)'),
       row(h.gemini, 'สร้างเสียง: Google Gemini TTS (ฟรี)', h.gemini ? `พร้อมใช้งาน · ${esc(h.geminiTtsModel || '')}` : 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY'),
       ...(h.azure ? [row(true, 'Microsoft Azure Speech', `พร้อมใช้งาน · region ${esc(h.azureRegion)}`)] : []),
-      ...(h.elevenlabs ? [row(true, 'ElevenLabs (สร้างเสียง เสียเงิน)', `พร้อมใช้งาน · โมเดล ${esc(h.elevenModel)}`)] : []),
+      ...(h.elevenlabs ? [row(true, 'ElevenLabs (สร้างเสียง แผนฟรี ห้ามใช้เชิงพาณิชย์)', `พร้อมใช้งาน · โมเดล ${esc(h.elevenModel)}`)] : []),
       row(h.supabase, 'Supabase Database + Storage', h.supabase ? 'เชื่อมต่อแล้ว · ไฟล์เสียงเก็บใน Storage' : 'ยังไม่ได้ตั้งค่า · ตอนนี้เก็บไฟล์ในเครื่องเซิร์ฟเวอร์'),
       row(!h.mock, 'โหมดใช้งานจริง', h.mock ? 'เปิดโหมดทดลองอยู่ (MOCK_MODE=1) ผลลัพธ์เป็นข้อมูลตัวอย่าง' : 'ปิดโหมดทดลองแล้ว'),
       row(h.adminProtected, 'ป้องกันเมนูผู้ดูแล', h.adminProtected ? 'ตั้งค่า ADMIN_CODE แล้ว' : 'ยังไม่ได้ตั้ง ADMIN_CODE ทุกคนแก้เสียงผู้ประกาศได้'),
