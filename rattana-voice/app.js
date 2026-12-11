@@ -1,4 +1,4 @@
-/* Voice For Ads v1.2 — frontend. All API keys stay on the server. */
+/* Voice For Ads v1.3 — frontend. All API keys stay on the server. */
 (() => {
   'use strict';
   const UI = window.RattanaUI;
@@ -167,7 +167,7 @@
     $$('[data-page]').forEach((s) => { s.hidden = s.dataset.page !== target; });
     $$('[data-nav]').forEach((a) => (a.dataset.nav === target ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
     UI.menuOpen(false);
-    document.title = `${MENU.find((m) => m.page === target).label} · Voice For Ads v1.2`;
+    document.title = `${MENU.find((m) => m.page === target).label} · Voice For Ads v1.3`;
     loaders[target]?.();
     window.scrollTo({ top: 0 });
   }
