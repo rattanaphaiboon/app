@@ -8858,4 +8858,127 @@ function storeRefresh(){
   const _rc = renderCreditList; renderCreditList = function(){ const v = _rc.apply(this, arguments); try { storeBand(); } catch (e) { console.warn('[storeBand]', e); } return v; };
 })();
 </script>
+<script>window.STORE_BELL_POLL = 10000;
+/* ── 🔔 แจ้งเตือนจ่ายหน้าร้าน (เฉพาะฝ่ายบัญชี) — แบบเดียวกับกระดิ่งแอปแก้บิล ──
+   ปุ่มกระดิ่งบนหัวแอป: จุดเขียว = เปิดแจ้งเตือนเด้งแล้ว · เลขแดง = รายการจ่ายหน้าร้านที่ยังไม่ได้ดู
+   เช็ครายการใหม่ทุก 1 นาทีระหว่างเปิดแอป (อยู่แท็บอื่น/ย่อจอไว้ก็เด้ง) · กดรายการ = ไปแถบม่วงในขายเชื่อ */
+(function(){
+  const SEEN_KEY = 'storeBellSeen_v1', NOTI_KEY = 'storeBellNotified_v1';
+  const ls = k => { try { return new Set(JSON.parse(localStorage.getItem(k) || '[]')); } catch (e) { return new Set(); } };
+  const lsPut = (k, s) => { try { localStorage.setItem(k, JSON.stringify([...s].slice(-300))); } catch (e) {} };
+  const keyOf = x => x.doc + '|' + x.ts;   // บันทึกซ้ำบิลเดิม = แจ้งใหม่
+  const css = document.createElement('style');
+  css.textContent = `
+#btnStoreBell{position:relative}
+#btnStoreBell.on::after{content:'';position:absolute;bottom:3px;right:3px;width:9px;height:9px;border-radius:50%;background:#2fb36b;border:2px solid #14213d}
+#btnStoreBell.off{animation:sbPulse 2s ease-in-out infinite}
+@keyframes sbPulse{0%,100%{box-shadow:0 0 0 0 rgba(232,89,12,.55)}50%{box-shadow:0 0 0 6px rgba(232,89,12,0)}}
+#btnStoreBell .n{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#e03131;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+#storeBellPanel{position:fixed;top:70px;right:16px;width:min(390px,calc(100vw - 24px));max-height:72vh;display:flex;flex-direction:column;background:var(--card-bg,#fff);color:var(--text,#1d2433);border:1px solid var(--border,#dde);border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.22);z-index:9000;overflow:hidden;font-family:inherit}
+#storeBellPanel.hidden{display:none}
+#storeBellPanel .sbp-h{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-weight:700;background:#7a4cc2;color:#fff}
+#storeBellPanel .sbp-h button{background:transparent;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:8px;padding:3px 9px;font-family:inherit;font-size:12px;cursor:pointer}
+#storeBellPanel .sbp-push{padding:9px 14px;font-size:12.5px;border-bottom:1px solid var(--border,#eee)}
+#storeBellPanel .sbp-push.ok{background:#e9f8ef;color:#17824a}
+#storeBellPanel .sbp-push.no{background:#fff4e6;color:#a15c00}
+#storeBellPanel .sbp-push button{margin-left:6px;background:#e8590c;color:#fff;border:0;border-radius:7px;padding:4px 10px;font-family:inherit;font-size:12px;font-weight:700;cursor:pointer}
+#storeBellPanel .sbp-list{overflow:auto}
+#storeBellPanel .sbp-it{display:flex;gap:10px;padding:11px 14px;border-bottom:1px solid var(--border,#eee);cursor:pointer}
+#storeBellPanel .sbp-it:hover{background:rgba(122,76,194,.07)}
+#storeBellPanel .sbp-dot{width:9px;height:9px;border-radius:50%;margin-top:6px;flex-shrink:0;background:transparent}
+#storeBellPanel .sbp-it.unread .sbp-dot{background:#e03131}
+#storeBellPanel .sbp-it.unread .sbp-t{font-weight:700}
+#storeBellPanel .sbp-s{font-size:12px;color:#6b7488;margin-top:2px}
+#storeBellPanel .sbp-empty{padding:26px 14px;text-align:center;color:#6b7488;font-size:13px}`;
+  document.head.appendChild(css);
+
+  const on = () => typeof storeOn === 'function' && storeOn() && typeof crIsFinance === 'function' && crIsFinance();
+  const items = () => (typeof storeList === 'function' ? storeList() : []).filter(x => !x.ack).sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const perm = () => ('Notification' in window) ? Notification.permission : 'unsupported';
+
+  function ensureBtn(){
+    let b = document.getElementById('btnStoreBell');
+    if (!on()){ if (b) b.style.display = 'none'; return null; }
+    if (!b){
+      const ref = document.getElementById('btnRefresh'); if (!ref) return null;
+      b = document.createElement('button');
+      b.className = 'icon-btn'; b.id = 'btnStoreBell'; b.title = 'แจ้งเตือนจ่ายหน้าร้าน (ฝ่ายบัญชี)';
+      b.onclick = e => { e.stopPropagation(); togglePanel(); };
+      ref.parentNode.insertBefore(b, ref);
+      const p = document.createElement('div'); p.id = 'storeBellPanel'; p.className = 'hidden';
+      document.body.appendChild(p);
+      document.addEventListener('click', e => { if (!e.target.closest('#storeBellPanel, #btnStoreBell')) p.classList.add('hidden'); });
+    }
+    b.style.display = '';
+    return b;
+  }
+  function render(){
+    const b = ensureBtn(); if (!b) return;
+    const seen = ls(SEEN_KEY), unread = items().filter(x => !seen.has(keyOf(x))).length, p = perm();
+    b.className = 'icon-btn ' + (p === 'granted' ? 'on' : 'off');
+    b.innerHTML = '🔔' + (unread ? `<span class="n">${unread > 99 ? '99+' : unread}</span>` : '');
+    const panel = document.getElementById('storeBellPanel');
+    if (panel && !panel.classList.contains('hidden')) renderPanel();
+  }
+  function renderPanel(){
+    const seen = ls(SEEN_KEY), L = items(), p = perm();
+    const push = p === 'granted' ? `<div class="sbp-push ok">🔔 แจ้งเตือนเด้งเปิดอยู่ · เด้งระหว่างเปิดแอปไว้ (อยู่แท็บอื่นหรือย่อจอก็เด้ง)</div>`
+      : p === 'denied' ? `<div class="sbp-push no">เบราว์เซอร์บล็อกแจ้งเตือนไว้ · กดรูปแม่กุญแจข้างช่องที่อยู่เว็บ แล้วเปิด "การแจ้งเตือน"</div>`
+      : p === 'unsupported' ? `<div class="sbp-push no">เบราว์เซอร์นี้ไม่รองรับแจ้งเตือนเด้ง</div>`
+      : `<div class="sbp-push no">ยังไม่เปิดแจ้งเตือนเด้ง<button onclick="storeBellAsk()">เปิดแจ้งเตือน</button></div>`;
+    document.getElementById('storeBellPanel').innerHTML = `
+      <div class="sbp-h"><span>🏪 ลูกค้ามาจ่ายหน้าร้าน · รอรับทราบ ${L.length}</span>${L.length ? '<button onclick="storeBellReadAll()">อ่านทั้งหมด</button>' : ''}</div>
+      ${push}
+      <div class="sbp-list">${L.length ? L.map(x => `
+        <div class="sbp-it ${seen.has(keyOf(x)) ? '' : 'unread'}" onclick="storeBellOpen('${escapeAttr(x.doc)}')">
+          <div class="sbp-dot"></div>
+          <div style="flex:1;min-width:0"><div class="sbp-t">${escapeHtml(x.cust)}</div>
+            <div class="sbp-s"><b style="font-family:monospace">${escapeHtml(x.doc)}</b> · ค้าง ฿${fmtBaht(x.amt)}${x.appt ? ' · นัด ' + storeDM(x.appt) : ''}</div>
+            <div class="sbp-s">บันทึกโดย ${escapeHtml(x.by)} · ${escapeHtml(crShortTs(x.ts))}</div></div>
+        </div>`).join('') : '<div class="sbp-empty">ไม่มีรายการรอรับทราบ</div>'}</div>`;
+  }
+  function togglePanel(){
+    const p = document.getElementById('storeBellPanel');
+    p.classList.toggle('hidden');
+    if (!p.classList.contains('hidden')) renderPanel();
+  }
+  window.storeBellAsk = async function(){
+    if (!('Notification' in window)) return;
+    const r = await Notification.requestPermission();
+    if (r === 'granted'){ pop('🔔 เปิดแจ้งเตือนแล้ว', 'มีเซลล์กด "จ่ายหน้าร้าน" จะเด้งแบบนี้', ''); showToast('เปิดแจ้งเตือนแล้ว', 'success'); }
+    render();
+  };
+  window.storeBellReadAll = function(){ const s = ls(SEEN_KEY); items().forEach(x => s.add(keyOf(x))); lsPut(SEEN_KEY, s); render(); };
+  window.storeBellOpen = function(doc){
+    const s = ls(SEEN_KEY); items().filter(x => x.doc === doc).forEach(x => s.add(keyOf(x))); lsPut(SEEN_KEY, s);
+    document.getElementById('storeBellPanel').classList.add('hidden');
+    try { switchTab('credit'); } catch (e) {}
+    try { crSt = 'รอบัญชี'; renderCreditChips(); renderCreditList(); } catch (e) {}
+    setTimeout(() => { const el = document.getElementById('storeBand'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
+    render();
+  };
+  function pop(title, body, doc){
+    if (perm() !== 'granted') return;
+    try { const n = new Notification(title, { body, tag: 'store-' + (doc || 'hello'), icon: 'https://rattanaphaiboon.github.io/app/rattana-debt-icon-192.png' });
+          n.onclick = () => { window.focus(); if (doc) storeBellOpen(doc); n.close(); }; } catch (e) {}
+  }
+  function notifyNew(){
+    if (!on()) return;
+    const done = ls(NOTI_KEY), first = !localStorage.getItem(NOTI_KEY);
+    items().forEach(x => {
+      const k = keyOf(x); if (done.has(k)) return;
+      done.add(k);
+      if (!first) pop('🏪 ลูกค้ามาจ่ายหน้าร้าน · รอบัญชีรับทราบ', `${x.cust} · ${x.doc} · ค้าง ฿${fmtBaht(x.amt)}${x.appt ? ' · นัด ' + storeDM(x.appt) : ''}\nบันทึกโดย ${x.by}`, x.doc);
+    });
+    lsPut(NOTI_KEY, done);   // เปิดเครื่องครั้งแรก = จำของเดิมไว้ ไม่เด้งย้อนหลังทีเดียวหลายอัน (ยังขึ้นเลขแดงที่กระดิ่ง)
+  }
+  // ผูกกับรอบโหลดเดิม: storeLoad เสร็จ → อัปเดตกระดิ่ง + เด้งรายการใหม่
+  const _sl = storeLoad;
+  storeLoad = async function(){ const v = await _sl.apply(this, arguments); try { notifyNew(); render(); } catch (e) { console.warn('[storeBell]', e); } return v; };
+  const _rf = storeRefresh;
+  storeRefresh = function(){ const v = _rf.apply(this, arguments); try { render(); } catch (e) {} return v; };
+  setInterval(() => { if (on()) storeLoad(); }, window.STORE_BELL_POLL || 60000);
+  setInterval(render, 5000);   // หลังล็อกอิน/เปลี่ยนสิทธิ์ ให้ปุ่มขึ้นเอง
+})();
+</script>
 <script src="https://rattanaphaiboon.github.io/app/rattana-gate.js" defer></script>
