@@ -1,7 +1,7 @@
 /* Rattana ยอดหนี้ — Service Worker แจ้งเตือนจ่ายหน้าร้าน (เฉพาะฝ่ายบัญชี) v1
  * แบบเดียวกับแอปแก้บิล: หลังบ้านปลุกเครื่องแบบไม่มีข้อมูล → เครื่องถามข้อความเอง (pushPeek) → เด้ง (ปิดแอปอยู่ก็เด้ง)
  * scope = หน้าแอปลูกหนี้ของตัวเอง ไม่ยุ่งกับ service worker ของแอปอื่น */
-const GAS_URL = 'https://script.google.com/macros/s/AKfycbzOPZZBaV8nta7FG8iX0KTDjrIL8Vm8DpQKWH030uXG3IP51wG2611Nit7zbBqG1YOW/exec';
+const GAS_URL = 'https://script.google.com/macros/s/AKfycbzqkAF7C0p9nj5xtHiKCWnhLhQ7xdK3wA7d7wnjkOJlHAqLj5C06ZWCk_zf86yWJ6iR/exec';
 const ICON = 'rattana-debt-icon-192.png';
 const APP = self.registration.scope.split('/').pop() || 'rattana-debt.html';
 
