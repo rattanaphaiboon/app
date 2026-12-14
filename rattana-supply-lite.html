@@ -2383,7 +2383,7 @@ body.dark .vat-opt{background:rgba(255,255,255,.04)}
 body.dark .ord-trk span{background:rgba(255,255,255,.06)}
 @media(max-width:640px){.ord-flow{flex-direction:column}.ord-arw{display:none}.ord-hit{flex-wrap:wrap}.ord-hit-st{align-items:flex-start;text-align:left}}
 
-/* v15.35 งานรอบพุธ แยกจากคลัง */
+/* v15.36 งานรอบพุธ แยกจากคลัง */
 .ord-sep{margin-top:8px;font-size:13px;background:#eef2f7;border-left:4px solid var(--navy);border-radius:8px;padding:7px 10px;color:var(--text)}
 body.dark .ord-sep{background:rgba(255,255,255,.05)}
 </style>
@@ -3058,9 +3058,11 @@ body.dark .ord-sep{background:rgba(255,255,255,.05)}
       <div class="filter-bar">
         <button class="btn btn-outline" onclick="switchTab('plan')">← กลับไปหน้าแพลน</button>
         <button class="btn btn-gold" onclick="openUrgent()">⚡ สร้างใบสั่งซื้อด่วน</button>
+        <button class="btn btn-outline" onclick="poMissReport()">📋 รายงานอุปกรณ์ที่ยังไม่มา</button>
         <button class="btn btn-outline" onclick="loadPO(true)">⟳ ดึงข้อมูลล่าสุด</button>
         <button class="btn btn-outline" onclick="exportPO()">⤓ CSV</button>
       </div>
+      <div class="chips mb-12" id="poViewChips"></div>
       <div class="tbl-wrap">
         <table class="tbl">
           <thead><tr>
@@ -9435,6 +9437,7 @@ function saveUrgent(){
 }
 
 /* ── ขั้นที่ 2: หน้าใบสั่งซื้อ ── */
+let poView = 'live';
 function renderPO(){
   if(!isHR()) return;
   const pend = POS.filter(p=>p.status==='pending');
@@ -9447,7 +9450,14 @@ function renderPO(){
   ].map(s=>`<div class="stat-card ${s.cls}"><div class="s-label">${s.lb}</div><div class="s-value">${s.v}</div></div>`).join('');
   renderPoPill();
 
-  $('poBody').innerHTML = POS.length ? POS.map(p=>{
+  const isCx = p => p.status==='cancelled' || p.status==='rejected';
+  const nCx = POS.filter(isCx).length, nLive = POS.length - nCx;
+  if(poView==='cx' && !nCx) poView = 'live';
+  if($('poViewChips')) $('poViewChips').innerHTML =
+    `<button class="chip ${poView==='live'?'on':''}" onclick="poView='live';renderPO()">🧾 ใบสั่งซื้อ (${nf(nLive)})</button>
+     <button class="chip ${poView==='cx'?'on':''}" onclick="poView='cx';renderPO()">🗑 ยกเลิก / ไม่อนุมัติ (${nf(nCx)})</button>`;
+  const VIEW = POS.filter(p=>poView==='cx' ? isCx(p) : !isCx(p));
+  $('poBody').innerHTML = VIEW.length ? VIEW.map(p=>{
     const st = PO_ST[p.status] || {lb:p.status, cls:'badge-muted'};
     const me = isPoApprover(), open = poOpen===p.poNo;
     const lines = poLinesOf(p.poNo), buy = lines.filter(l=>!l.skip), sk = lines.filter(l=>l.skip);
@@ -9506,9 +9516,69 @@ function renderPO(){
               ${sk.map(l=>`${esc(l.code)} ${esc(l.name)} — ${esc(l.skipWhy||'ไม่ระบุ')}`).join(' · ')}</td></tr>`:''}
           </tbody></table></div></td></tr>` : ''}`;
   }).join('') : `<tr class="empty-row"><td colspan="6">${poLoaded
-      ? 'ยังไม่มีใบสั่งซื้อ — ไปที่ "แพลนสั่งซื้อ" แล้วกด "ยืนยันการสั่ง"' : 'กด "ดึงข้อมูลล่าสุด" เพื่อโหลด'}</td></tr>`;
+      ? poView==='cx' ? 'ไม่มีใบที่ยกเลิก' : POS.length ? 'ไม่มีใบสั่งซื้อที่ใช้งานอยู่ — ใบที่ยกเลิกอยู่ในปุ่ม 🗑 ยกเลิก' : 'ยังไม่มีใบสั่งซื้อ — ไปที่ "แพลนสั่งซื้อ" แล้วกด "ยืนยันการสั่ง"' : 'กด "ดึงข้อมูลล่าสุด" เพื่อโหลด'}</td></tr>`;
 }
 function togglePO(no){ poOpen = (poOpen===no)?null:no; renderPO(); }
+
+/* v15.36 รายงานอุปกรณ์ที่ยังไม่มา — ทุกใบสั่งซื้อที่ยังใช้งาน (รออนุมัติ/อนุมัติแล้ว) (ใช้ตัวนับรับเข้าเดียวกับในตาราง) */
+function poMissRows(){
+  const out = [];
+  POS.filter(p=>p.status==='approved'||p.status==='pending').forEach(p=>{
+    const since = p.at || p.createdAt;
+    poLinesOf(p.poNo).filter(l=>!l.skip && l.trk!=='cancelled' && toNum(l.qty)>0).forEach(l=>{
+      const g = tkReceived(l.code, since), o = toNum(l.qty);
+      if(g.qty >= o) return;
+      out.push({p, l, o, got:g.qty, miss:o-g.qty, days:daysSince(since)});
+    });
+  });
+  return out;
+}
+function poMissReport(){
+  if(!poLoaded){ showToast('ยังไม่ได้โหลดใบสั่งซื้อ — กด ⟳ ดึงข้อมูลล่าสุด ก่อน','warning'); return; }
+  const all = poMissRows();
+  if(!all.length){ showToast('ของมาครบทุกใบแล้ว ✓ ไม่มีอุปกรณ์ที่ยังไม่มา','success'); return; }
+  const pos = [...new Set(all.map(r=>r.p.poNo))];
+  askConfirm('📋 รายงานอุปกรณ์ที่ยังไม่มา',
+    `<div class="txt-sm txt-muted mb-12">นับจากใบรับเข้าตั้งแต่วันที่สั่ง · ไม่รวมใบที่ยกเลิก / ไม่อนุมัติ และรายการที่ยกเลิก</div>
+     <div class="line-row"><div class="line-nm">ยังไม่มา / มาไม่ครบ</div><div class="line-qty"><b>${nf(all.length)}</b> รายการ</div></div>
+     <div class="line-row"><div class="line-nm">จากใบสั่งซื้อ</div><div class="line-qty"><b>${nf(pos.length)}</b> ใบ</div></div>
+     <div class="field mt-12"><label>เลือกใบสั่งซื้อ</label><select class="input" id="pmPo">
+       <option value="">ทุกใบ (${nf(pos.length)} ใบ)</option>
+       ${pos.map(no=>{ const k = all.filter(r=>r.p.poNo===no).length; return `<option value="${esc(no)}">${esc(no)} · ${nf(k)} รายการ</option>`; }).join('')}
+     </select></div>
+     <label class="ord-notify"><input type="checkbox" id="pmPart" checked><span>รวมรายการที่ <b>มาบางส่วน</b> ด้วย</span></label>`,
+    '🖨 ปริ้นรายงาน','btn-gold',
+    ()=>{
+      const no = $('pmPo').value, part = $('pmPart').checked;
+      const rows = all.filter(r=>(!no || r.p.poNo===no) && (part || r.got===0));
+      if(!rows.length){ showToast('ไม่มีรายการตามที่เลือก','warning'); return; }
+      closeModal('mdAct'); poMissPrint(rows, no);
+    });
+}
+function poMissPrint(rows, one){
+  const nos = [...new Set(rows.map(r=>r.p.poNo))];
+  const none = rows.filter(r=>r.got===0).length, amt = rows.reduce((s,r)=>s+r.miss*toNum(r.l.price),0);
+  const maxD = Math.max(...rows.map(r=>r.days));
+  $('printArea').innerHTML = rptHtml({
+    title:'รายงานอุปกรณ์ที่ยังไม่มา',
+    box: one ? {lb:'เลขที่ใบสั่งซื้อ', v:one, sub:`สั่งเมื่อ ${formatThaiDate(rows[0].p.at)}`}
+             : {lb:'ใบสั่งซื้อที่ค้างของ', v:`${nf(nos.length)} ใบ`, sub:`ข้อมูล ณ ${formatThaiDate(new Date())}`},
+    meta:['นับจากใบรับเข้าตั้งแต่วันที่สั่ง · ไม่รวมใบที่ยกเลิก / ไม่อนุมัติ และรายการที่ยกเลิก'],
+    sum:[{lb:'รายการค้าง', v:nf(rows.length), cls:'bad'}, {lb:'ยังไม่มาเลย', v:nf(none)}, {lb:'มาบางส่วน', v:nf(rows.length-none)},
+         {lb:'มูลค่าที่ยังไม่มา', v:nf(amt,2)+' ฿'}, {lb:'รอนานสุด', v:nf(maxD)+' วัน'}],
+    secs: nos.map((no,i)=>{ const rs = rows.filter(r=>r.p.poNo===no), p = rs[0].p;
+      return {h:`${no} · สั่งเมื่อ ${formatThaiDate(p.at)} · รอมาแล้ว ${nf(rs[0].days)} วัน${isUrgPO(p)?' · ⚡ ด่วน':''}`,
+        cols:[{h:'ที่',w:'5%',a:'c'},{h:'รหัส',w:'9%',a:'c'},{h:'ชื่อสินค้า',w:'30%'},{h:'หน่วย',w:'8%',a:'c'},{h:'สั่ง',w:'7%',a:'c'},
+              {h:'มาแล้ว',w:'8%',a:'c'},{h:'ยังขาด',w:'8%',a:'c'},{h:'สถานะ',w:'11%',a:'c'},{h:'มูลค่าที่ขาด',a:'r'}],
+        rows: rs.map((r,j)=>[j+1, esc(r.l.code), esc(r.l.name), rptUnit(r.l.unit), nf(r.o), nf(r.got), `<b>${nf(r.miss)}</b>`,
+          r.got ? rptStatus('มาบางส่วน','warn') : rptStatus('ยังไม่มา','bad'), nf(r.miss*toNum(r.l.price),2)]),
+        foot:[{v:`รวม ${nf(rs.length)} รายการ`, span:6, a:'r'}, {v:nf(rs.reduce((s,r)=>s+r.miss,0)),a:'c'}, {v:''},
+              {v:nf(rs.reduce((s,r)=>s+r.miss*toNum(r.l.price),0),2),a:'r'}]}; }),
+    qr:true,
+    sign:[{role:'ผู้ติดตาม', who: currentUser?.name||'', dt: formatThaiDate(new Date())}, {role:'ผู้ตรวจสอบ', who: poApproverName}],
+  });
+  window.print();
+}
 
 function approvePO(no, ok){
   if(!isPoApprover()){ showToast(`อนุมัติใบสั่งซื้อได้เฉพาะ ${poApproverName} เท่านั้น`,'warning'); return; }
@@ -11834,7 +11904,7 @@ function renderWedDocs(){
           </table></div></td></tr>` : ''}`;
       }).join('')}</tbody></table></div>`}`;
 }
-/* v15.35 "สั่งซื้อเรียบร้อย" จากหน้าพุธ → บันทึกว่าได้ของ (receiveOrder) + อีเมลให้ผู้ขอกดรับของ
+/* v15.36 "สั่งซื้อเรียบร้อย" จากหน้าพุธ → บันทึกว่าได้ของ (receiveOrder) + อีเมลให้ผู้ขอกดรับของ
    ใบที่ยังเป็น "อนุมัติแล้ว" จะถูกกด "สั่งซื้อแล้ว" ให้ก่อนในขั้นเดียว */
 const wedOkLines = no => wedLinesOf(no).filter(l=>l.res!=='ไม่อนุมัติ' && !/^manual\|/.test(l.key));
 function wedDoneInfo(no){
