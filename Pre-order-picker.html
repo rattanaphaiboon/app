@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Rattana Pre-order Picker v7.43</title>
+<title>Rattana Pre-order Picker v7.44</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -567,7 +567,7 @@
     <button type="button" class="login-bypass" id="previewBypassBtn" onclick="bypassLogin()" style="display:none;margin-top:10px">🔓 เข้าโหมดพรีวิว (ทดสอบในเครื่อง — ไม่ผ่าน Google Login)</button>
     <div id="loginSpinner">⏳ กำลังเข้าสู่ระบบ…</div>
     <div id="loginError"></div>
-    <div class="login-ver">เวอร์ชัน v7.43</div>
+    <div class="login-ver">เวอร์ชัน v7.44</div>
   </div>
 </div>
 
@@ -604,7 +604,7 @@
         <button type="button" id="ojMenuSa" onclick="orderSrcToggle('sa')"><span>🧾</span> Sales App: …</button>
       </div>
     </div>
-    <div class="title">📦 Pre-order Picker <span class="ver">v7.43</span></div>
+    <div class="title">📦 Pre-order Picker <span class="ver">v7.44</span></div>
     <button type="button" class="wh-now" id="whNowBtn" style="display:none" onclick="whPickOpen()"></button>
     <div class="spacer"></div>
     <div class="who" id="whoBox"></div>
@@ -15314,16 +15314,56 @@ function sdBuyerRows(){
 /* 🧭 v7.27 สาเหตุที่ขาด (Surat 05/12: "ขาดจากอะไร เช่น ขาดจากโรงงาน stock ผิด") — แอปเดาให้ก่อน แอดมินเปลี่ยนในช่องเลือกได้ก่อนบันทึก
  *   เดา: มี PO รอเข้า (OR ที่ยังไม่รับ) = รอของเข้า · สต๊อกระบบยังมี = สต๊อกไม่ตรง · ไม่มี PO + สต๊อก 0 = ยังไม่สั่ง
  *   ⚠️ เดาจาก Stocksync "ตอนนี้" — วันเก่าอาจไม่ตรงกับตอนนั้น ให้แอดมินดูก่อนบันทึก */
-const SD_REASONS=['ยังไม่สั่ง (ของหมด)','รอของเข้า (สั่งแล้ว)','ของหมดตอนเปิดบิล (เข้าแล้วทีหลัง)','โรงงาน/ซัพไม่ส่ง','สต๊อกในระบบไม่ตรง','หยิบ/จัดไม่ครบ','ของเสีย/หมดอายุ','ตัดตามโควต้า','อื่นๆ'];
+const SD_REASONS=['ยังไม่สั่ง (ของหมด)','รอของเข้า (สั่งแล้ว)','ของหมดตอนเปิดบิล (เข้าแล้วทีหลัง)','ตัดตามโควต้า','มีแต่เศษชิ้น (ไม่ถึงลัง)','อีกคลังมีของ (ต้องโอนย้าย)','โรงงาน/ซัพไม่ส่ง','สต๊อกในระบบไม่ตรง','หยิบ/จัดไม่ครบ','ของเสีย/หมดอายุ','อื่นๆ'];   // v7.44 +เศษชิ้น +อีกคลังมี
 let SD_RSN={}; try{ _pkIdbGet && _pkIdbGet('pk_sd_reason').then(v=>{ if(v && typeof v==='object') SD_RSN=Object.assign(v, SD_RSN); }); }catch(e){}
 function _sdRsnKey(x){ return SD_WH+'|'+_sdIso(SD.fDate)+'|'+x.bc+'|'+x.unit; }
-function sdReasonGuess(x){ const prod=(DATA.prodIdx||{})[x.bc]||null, o=_cutOr(prod, SD_WH);
+/* 🧭 v7.44 (Surat 14/12: วิเคราะห์ชีทสินค้าขาด → "สต๊อกในระบบไม่ตรง" กินเยอะเกินจริง เช่น กระทิงแดง W1 มี 1,458 ลังแต่ขาด = ติดโควต้า)
+ *   ลำดับเดาใหม่: ตัดตามโควต้า (ชีท Quota · คลังตัวเองยังมีของเป็นลัง) → รอของเข้า → ของหมดตอนเปิดบิล
+ *   → สต๊อกในระบบไม่ตรง (มีเป็นลัง) → มีแต่เศษชิ้น (สั่งเป็นลัง แต่มีไม่ถึงลัง) → อีกคลังมีของ (ต้องโอน) → ยังไม่สั่ง
+ *   STOCK = ลัง.ชิ้น อ่านจาก stockRaw เป็นข้อความ (ห้าม parseFloat) · ติดลบ = 0 */
+const SD_QT={rules:null, busy:null};
+const SD_QT_URL='https://docs.google.com/spreadsheets/d/1CqHARklgveAeJ6rTkNeyUSku__puTiNE7-c6ebn93W8/gviz/tq?tqx=out:csv&headers=1&sheet=Quota';
+function sdQuotaLoad(){
+  if(SD_QT.rules || SD_QT.busy) return SD_QT.busy;
+  SD_QT.busy=fetch(SD_QT_URL,{cache:'no-store'}).then(r=>r.text()).then(t=>{
+    const A=parseCsvText(t), H=(A[0]||[]).map(h=>String(h||'').trim()), ix=n=>H.indexOf(n);
+    if(ix('MeasureBy')<0 || ix('MeasureValue')<0){ SD_QT.rules=[]; return; }   // gviz ส่งแท็บอื่นมา = ไม่ใช้
+    SD_QT.rules=A.slice(1).map(r=>({by:String(r[ix('MeasureBy')]||'').trim().toUpperCase(), val:String(r[ix('MeasureValue')]||'').trim(),
+      from:_psDate(r[ix('Period')]), to:_psDate(r[ix('Period สิ้นสุด')]), whs:String(r[ix('Warehouses')]||'').toUpperCase().split(/[,\s]+/).filter(Boolean),
+      cap:String(r[ix('เพดานต่อร้าน')]||'').trim(), mode:String(r[ix('โหมด')]||'').trim()})).filter(q=>q.by && q.val);
+  }).catch(()=>{ SD_QT.rules=[]; }).finally(()=>{ SD_QT.busy=null; try{ if(typeof renderShort==='function' && SD && SD.loaded) renderShort(); }catch(e){} });
+  return SD_QT.busy;
+}
+function sdQuotaHit(prod, wh, day){
+  if(!prod) return null; if(!SD_QT.rules){ sdQuotaLoad(); return null; }
+  const nm=s=>String(s||'').replace(/\s+/g,' ').trim().toLowerCase();
+  const F={'PRODUCT NAME':prod.name,'CAT BRAND':prod.catBrand,'CAT SIZE':prod.catSize,'CAT GROUP':prod.catGroup,'CAT VENDOR':prod.catVendor,'VENDOR NAME':prod.vendorName};
+  for(const q of SD_QT.rules){
+    if(!(q.by in F) || nm(F[q.by])!==nm(q.val)) continue;
+    if(q.whs.length && !q.whs.includes(wh) && !(wh==='W4' && q.whs.includes('C4'))) continue;
+    if(day && q.from && day<q.from) continue; if(day && q.to && day>q.to) continue;
+    return q; }
+  return null;
+}
+function _sdStk(raw){ const t=String(raw==null?'':raw).trim().replace(/,/g,''); if(!t || /^-/.test(t)) return {cs:0, ea:0};
+  const m=t.split('.'); return {cs:parseInt(m[0],10)||0, ea:parseInt(m[1]||'0',10)||0}; }
+function _sdStkTxt(w,k){ return w+' '+k.cs+' ลัง'+(k.ea?(' '+k.ea+' ชิ้น'):''); }
+function sdReasonGuess(x){ const prod=(DATA.prodIdx||{})[x.bc]||null, raw=(prod&&prod.stockRaw)||{};
+  const whs=SD_WH==='W4'?['W4','C4']:[SD_WH], oth=SD_WH==='W4'?['W1']:['W4','C4'], bd=_psDate(_sdIso(SD.fDate));
+  const own=whs.map(w=>[w,_sdStk(raw[w])]), ownCs=own.filter(a=>a[1].cs>0), ownEa=own.filter(a=>a[1].ea>0);
+  const qt=ownCs.length ? sdQuotaHit(prod, SD_WH, bd) : null;
+  if(qt) return {r:'ตัดตามโควต้า', po:'โควต้า '+qt.val+(qt.cap?(' · เพดาน '+qt.cap+' ลัง/ร้าน'):'')+' · ระบบยังมี '+ownCs.map(a=>_sdStkTxt(a[0],a[1])).join(' · ')};
+  const o=_cutOr(prod, SD_WH);
   if(o) return {r:'รอของเข้า (สั่งแล้ว)', po:'เข้า '+o.txt};
-  const whs=SD_WH==='W4'?['W4','C4']:[SD_WH], bd=_psDate(_sdIso(SD.fDate));
   /* รับของเข้าหลังวันบิล = ตอนเปิดบิลของหมดจริง (สต๊อกตอนนี้มีเพราะเพิ่งเข้า ไม่ใช่สต๊อกผิด) */
   if(bd){ for(const w of whs){ const ib=_psDate(prod&&prod['ib'+w]); if(ib && ib>=bd) return {r:'ของหมดตอนเปิดบิล (เข้าแล้วทีหลัง)', po:'รับเข้า '+w+' '+_psTh(ib)}; } }
-  const stx=whs.map(w=>[w, prod&&prod.stock?String(prod.stock[w]||0):'0']).filter(a=>+a[1]>0);   // STOCK = ลัง.ชิ้น (ไม่ใช่ทศนิยม)
-  if(stx.length) return {r:'สต๊อกในระบบไม่ตรง', po:'ระบบยังมี '+stx.map(a=>a[0]+' '+(Math.round(+a[1]*100)/100)+' ลัง.ชิ้น').join(' · ')};
+  /* หน่วยที่สั่ง: ลัง = ต้องมีอย่างน้อย 1 ลัง · แพ็ค/ชิ้น = เศษชิ้นต้องถึงขนาดหน่วย (แพ็คx6 → 6 ชิ้น) */
+  const isCS=/\(CS\)\s*$/i.test(String(x.unit||'')), uSz=isCS?Infinity:(+((String(x.unit||'').match(/x(\d+)/)||[])[1])||1);
+  const ownOk=own.filter(a=>a[1].cs>0 || a[1].ea>=uSz);
+  if(ownOk.length) return {r:'สต๊อกในระบบไม่ตรง', po:'ระบบยังมี '+ownOk.map(a=>_sdStkTxt(a[0],a[1])).join(' · ')};
+  const ot=oth.map(w=>[w,_sdStk(raw[w])]).filter(a=>a[1].cs>0), bits=ownEa.length?(' · คลังนี้มีแค่ '+ownEa.map(a=>a[0]+' '+a[1].ea+' ชิ้น').join(' · ')):'';
+  if(ot.length) return {r:'อีกคลังมีของ (ต้องโอนย้าย)', po:ot.map(a=>_sdStkTxt(a[0],a[1])).join(' · ')+bits};
+  if(ownEa.length) return {r:'มีแต่เศษชิ้น (ไม่ถึงลัง)', po:'มีแค่ '+ownEa.map(a=>a[0]+' '+a[1].ea+' ชิ้น').join(' · ')};
   return {r:'ยังไม่สั่ง (ของหมด)', po:''}; }
 function sdReasonOf(x){ const g=sdReasonGuess(x), m=SD_RSN[_sdRsnKey(x)]; return m?{r:m, po:g.po, by:'แอดมินเลือก'}:{r:g.r, po:g.po, by:'แอปเดา'}; }
 function sdReasonSet(k,v){ k=decodeURIComponent(k); if(v) SD_RSN[k]=v; else delete SD_RSN[k]; try{ _pkIdbSet && _pkIdbSet('pk_sd_reason', SD_RSN); }catch(e){} }
@@ -15579,7 +15619,10 @@ const SD_SAVE_HEAD=['วันที่บิล','คลัง','คนดู�
 function _sdIso(d){ const m=String(d||'').split('/'); return m.length===3?(m[2]+'-'+String(m[1]).padStart(2,'0')+'-'+String(m[0]).padStart(2,'0')):String(d||''); }
 /* v7.32 (Surat 08/12: "เอาชื่อเซลล์ แล้วอีกคอลัมเป็น ช่องทาง") — T = ชื่อเซลล์อย่างเดียว · U = ช่องทาง (ROO/ส่ง/ปลีก จากพรีฟิกซ์รหัส) */
 function _sdSmOnly(n){ n=String(n||'').replace(/^คุณ\s*/,'').replace(/\s*\(ROO\)\s*$/i,'').trim(); return n?'คุณ'+n:''; }
-function _sdChanOf(codes){ return [...new Set((codes||[]).map(c=>String(c||'').trim()).filter(Boolean).map(c=>chanOf({salesman:c})).filter(Boolean))].join('/'); }
+/* v7.44 ช่องทางเรียงลำดับคงที่ (เดิม ปลีก/ส่ง กับ ส่ง/ปลีก ปนกัน = Pivot รวมไม่ได้) · รหัสที่ไม่รู้จัก = 'ไม่ทราบ' (เดิมขึ้น R0 จาก roleLabel) */
+const SD_CH_ORD=['ปลีก','ส่ง','ROO','SMR','ออนไลน์','โอนย้าย','ไม่ทราบ'];
+function _sdChanNorm(list){ return [...new Set(list.map(c=>{ c=String(c||'').trim(); return (!c||/^R\d+$/.test(c))?'ไม่ทราบ':c; }))].sort((a,b)=>((SD_CH_ORD.indexOf(a)+1)||99)-((SD_CH_ORD.indexOf(b)+1)||99)).join('/'); }
+function _sdChanOf(codes){ const L=(codes||[]).map(c=>String(c||'').trim()).filter(Boolean).map(c=>chanOf({salesman:c})); return L.length?_sdChanNorm(L):''; }
 function sdBuyerSaveRows(){
   /* 🧾 v7.32 (Surat 08/12: "เอาเป็นสินค้า / ร้าน / เซลล์ เลย ไม่ต้องรวมแล้ว จะได้รู้ว่าสินค้าตัวไหนเซลล์ไหนบ้างที่ของขาด")
    *   1 แถว = วัน × สินค้า × ร้าน × เซลล์ (คอลัมน์ T) · เดิม v7.27 รวมเป็นรายสินค้า (ร้าน/ใบจองคั่นคอมมา) */
