@@ -1,6 +1,6 @@
 /**
  * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.0
- * ผูกกับชีท "2. ค่างาน" (ส่วนขยาย ▸ Apps Script) · เขียนเฉพาะแท็บ "แผนกำลังคน"
+ * สคริปต์แยก (standalone) เปิดชีท "2. ค่างาน" ด้วย openById · เขียนเฉพาะแท็บ "แผนกำลังคน"
  *
  * GET  ?a=load            → { ok, version, plans: { "W1|คลังและขนส่ง": { plan, by, at } } }
  * POST {a:'save', key, plan, by}  (Content-Type text/plain) → { ok, at }
@@ -11,6 +11,7 @@
  * Deploy: การทำให้ใช้งานได้ ▸ เว็บแอป · เรียกใช้ในฐานะ "ฉัน" · ผู้มีสิทธิ์ "ทุกคน"
  */
 var GS_VERSION = '1.0';
+var SHEET_ID = '1VBsJ8agEuLkifni5kHe1t4owQngseBU2ddJQz5ESZeU';
 var TAB = 'แผนกำลังคน';
 var HEAD = ['ศูนย์', 'แผนก', 'หน่วยรถ', 'รหัสรถ', 'คนขับ', 'ผู้ช่วย 1', 'ผู้ช่วย 2', 'ผู้ช่วย 3', 'หมายเหตุ', 'ขาด (คน)', 'บันทึกโดย', 'เวลาบันทึก', 'ข้อมูลแอป (ห้ามแก้)'];
 var NC = HEAD.length;
@@ -21,7 +22,7 @@ function out_(o) {
 }
 
 function sheet_() {
-  var ss = SpreadsheetApp.getActive();
+  var ss = SpreadsheetApp.openById(SHEET_ID);
   var sh = ss.getSheetByName(TAB) || ss.insertSheet(TAB);
   return sh;
 }
@@ -136,8 +137,8 @@ function writePlan_(c, d, plan, by, at) {
     });
   } else if (sh.getLastRow() >= 1) {
     // แท็บแบบเดิม (ร่างที่ทำมือ) — เก็บสำเนาไว้แท็บสำรองก่อนเปลี่ยนรูปแบบ
-    var bk = SpreadsheetApp.getActive().getSheetByName(TAB + ' (ร่างเดิม)');
-    if (!bk) sh.copyTo(SpreadsheetApp.getActive()).setName(TAB + ' (ร่างเดิม)');
+    var bk = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TAB + ' (ร่างเดิม)');
+    if (!bk) sh.copyTo(SpreadsheetApp.openById(SHEET_ID)).setName(TAB + ' (ร่างเดิม)');
   }
   var mine = rowsFor_(c, d, plan, by, at);
   // เรียง: ศูนย์ตามลำดับ → แผนก · แถวของแต่ละแผนกติดกัน
