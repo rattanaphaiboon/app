@@ -2,8 +2,8 @@
    มีหน้าที่เดียว: ให้ติดตั้งเป็นแอปบนมือถือ/คอมได้ + เปิดหน้าแอปได้ตอนเน็ตหลุด
    ★ ดักเฉพาะไฟล์ของ ShipTo เท่านั้น — โฟลเดอร์ /app/ มีแอปอื่นหลายตัว ห้ามแตะ
    ★ network-first เสมอ (แอปอัปเดตบ่อย ห้ามเปลี่ยนเป็น cache-first ไม่งั้นเซลล์ค้างเวอร์ชันเก่า) */
-const CACHE = 'shipto-shell-v1';
-const KEEP = ['rattana-shipto.html', 'shipto-icon-192.png', 'shipto-icon-512.png'];
+const CACHE = 'shipto-shell-v2';   // v2: โลโก้ RTN ST
+const KEEP = ['rattana-shipto.html', 'shipto-icon-192.png', 'shipto-icon-512.png', 'shipto-logo-96.png'];
 const keyOf = url => { if (url.origin !== self.location.origin) return ''; const f = url.pathname.split('/').pop(); return KEEP.indexOf(f) >= 0 ? f : ''; };
 
 self.addEventListener('install', e => {
