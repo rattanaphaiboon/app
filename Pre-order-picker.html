@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Rattana Pre-order Picker v7.42</title>
+<title>Rattana Pre-order Picker v7.43</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -567,7 +567,7 @@
     <button type="button" class="login-bypass" id="previewBypassBtn" onclick="bypassLogin()" style="display:none;margin-top:10px">🔓 เข้าโหมดพรีวิว (ทดสอบในเครื่อง — ไม่ผ่าน Google Login)</button>
     <div id="loginSpinner">⏳ กำลังเข้าสู่ระบบ…</div>
     <div id="loginError"></div>
-    <div class="login-ver">เวอร์ชัน v7.42</div>
+    <div class="login-ver">เวอร์ชัน v7.43</div>
   </div>
 </div>
 
@@ -604,7 +604,7 @@
         <button type="button" id="ojMenuSa" onclick="orderSrcToggle('sa')"><span>🧾</span> Sales App: …</button>
       </div>
     </div>
-    <div class="title">📦 Pre-order Picker <span class="ver">v7.42</span></div>
+    <div class="title">📦 Pre-order Picker <span class="ver">v7.43</span></div>
     <button type="button" class="wh-now" id="whNowBtn" style="display:none" onclick="whPickOpen()"></button>
     <div class="spacer"></div>
     <div class="who" id="whoBox"></div>
@@ -9291,7 +9291,7 @@ async function loadBkbv(force){
       salesman:String(r['SLMN_CODE']||'').trim(), salesmanName:String(r['SLMN_NAME']||'').trim(),
       wh:String(r['WL_CODE']||'').trim().toUpperCase(), barcode:String(r['TRD_SH_CODE']||'').trim(), product:String(r['SKU_NAME']||'').trim(),
       unit:String(r['TRD_UTQNAME']||'').trim(), level:pu.level, eaPer:pu.eaPer||1, qty:haul,
-      price:num(r['TRD_U_PRC'])||0, sale:(qty>0?qty:0), freeQ:(qty>0?0:free) };   // ราคา/หน่วย (TRD_U_PRC ตามหน่วยบรรทัด) + แยก ขาย/แถม (haul=ขาย ไม่ก็แถม) — ใช้ตอนรวม Export DC บิลขาย
+      price:num(r['TRD_U_PRC'])||0, sale:(qty>0?qty:0), freeQ:(qty>0?0:free), bill:_docBills(r['DI_REMARK']) };   // v7.43 bill = billId ในหมายเหตุใบจอง (หาสาขา SMR ตรงจาก Supabase)   // ราคา/หน่วย (TRD_U_PRC ตามหน่วยบรรทัด) + แยก ขาย/แถม (haul=ขาย ไม่ก็แถม) — ใช้ตอนรวม Export DC บิลขาย
   }).filter(x=>x.barcode && x.qty>0);
   bkbvLoadedAt=nowStamp(); _bkbvLoadedMs=Date.now();
   BKBV_WH=_wh; bkbvDriveAt=''; { const tm={}, S=_bkbvSrcs(); S.forEach(f=>fetchDriveTime(f.id).then(t=>{ if(t){ tm[f.wh]=t; bkbvDriveAt=S.filter(x=>tm[x.wh]).map(x=>x.name+' '+tm[x.wh]).join(' · '); } if(document.getElementById('tfHead')) tfRenderHead(); })); }   // v6.81 เวลาไฟล์ Doc W1 / Doc W4   // เวลาไฟล์ DS DC (Drive) แก้ล่าสุด (async · gas-v8) · re-render เสมอ เพื่อโชว์ error hint (สิทธิ์ Drive)
@@ -11802,9 +11802,26 @@ async function smrDocBrRemember(bplus){
     if(!n) return; for(const k in m) if(now-(m[k].t||0)>60*864e5) delete m[k];
     await _pkIdbSet('pk_smrDocBr', m); }catch(e){ console.warn('[WMS] จำสาขาไม่ได้', e); }
 }
+/* 🏬 v7.43 (Surat 14/12: "หมายเหตุมันผิด … ให้อ่าน Supabase จะได้รู้ว่าออเดอร์ที่เอามาคือของสาขาไหน")
+ *   ⓪ ตัวชี้ขาด: หมายเหตุใบจองใน Doc (แท็บ B) มี billIdSMR<วัน>-<รหัสสาขา>-V → ถาม smr_sales ด้วย billId ตรง ๆ = สาขาจริงของออเดอร์
+ *   เดิมเชื่อความจำในเครื่อง (pk_smrDocBr) ก่อน แล้วค่อยเดาจากสินค้า+จำนวน → ผิดได้เมื่อหลายสาขาสั่งของคล้ายกันวันเดียวกัน
+ *   ใบจองที่หาไม่เจอด้วยวิธีนี้ (ใบเก่าไม่มี billId) ยังใช้ ① ② แบบเดิม */
+async function _smrBrByBill(refs){
+  const out={}, byRef={};
+  (DATA.bkbv||[]).forEach(x=>{ if(refs.indexOf(x.ref)<0 || !x.bill) return; String(x.bill).split('+').forEach(b=>{ if(/^SMR\d/i.test(b)) (byRef[x.ref]=byRef[x.ref]||new Set()).add(b); }); });
+  const ids=[...new Set([].concat(...Object.values(byRef).map(s=>[...s])))]; if(!ids.length) return out;
+  const q=k=>encodeURIComponent('"'+k+'"'), H={'apikey':CONFIG.supaAnon,'Authorization':'Bearer '+CONFIG.supaAnon}, B={};
+  for(let i=0;i<ids.length;i+=60){ const part=ids.slice(i,i+60);
+    const url=`${CONFIG.supaUrl}/rest/v1/smr_sales?select=${['billId','ชื่อร้าน','หมายเหตุ'].map(q).join(',')}&billId=in.(${part.map(encodeURIComponent).join(',')})&limit=5000`;
+    const res=await fetch(url,{headers:H}); if(!res.ok) throw new Error('smr_sales HTTP '+res.status);
+    (await res.json()).forEach(r=>{ if(B[r.billId]) return; const br=_wmsBr(r['ชื่อร้าน'])||((String(r['หมายเหตุ']||'').match(/สาขา\s*([^·\r\n]+)/)||[])[1]||'').trim(); if(br) B[r.billId]=br; }); }
+  for(const ref in byRef){ const brs=[...new Set([...byRef[ref]].map(b=>B[b]).filter(Boolean))]; if(brs.length) out[ref]=brs.join(', '); }
+  return out;
+}
 async function wmsBranchOf(refs){
   const out={}; let mem={}; try{ mem=(await _pkIdbGet('pk_smrDocBr'))||{}; }catch(e){}
-  refs.forEach(r=>{ if(mem[r]&&mem[r].br) out[r]=mem[r].br; });
+  try{ Object.assign(out, await _smrBrByBill(refs)); }catch(e){ console.warn('[SMR สาขา] อ่าน smr_sales ด้วย billId ไม่ได้ → ใช้วิธีเดิม', e); }
+  refs.forEach(r=>{ if(!out[r] && mem[r]&&mem[r].br) out[r]=mem[r].br; });
   const need=refs.filter(r=>!out[r]); if(!need.length) return out;
   const BK={}; (DATA.bkbv||[]).forEach(x=>{ if(need.indexOf(x.ref)<0) return; const o=BK[x.ref]||(BK[x.ref]={date:x.date, keys:new Set()}); o.keys.add(String(x.barcode).trim()+'|'+(+x.qty||0)); });
   /* 🐛 v6.20 (Surat 07/11: "สยามมิตรแก้ยัง ที่จะให้มีสาขา") — วันใบจองใน Doc มักช้ากว่าวันสั่งจัดของบิล SMR 1 วัน (BK08691105/009-013 ลงวันที่ 06/11 แต่บิล SMR 05/11)
