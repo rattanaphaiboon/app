@@ -1,7 +1,8 @@
 /**
- * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.2
+ * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.3
  * สคริปต์แยก (standalone) เปิดชีท "2. ค่างาน" ด้วย openById · เขียนเฉพาะแท็บ "แผนกำลังคน"
  *
+ * GET  ?a=photos          → { ok, photos: [[ชื่อ, ชื่อเล่น, รหัสพนักงาน, DriveId], …] } รูปพนักงานพม่า (คัดลอกจากชีท ทะเบียนพม่า คอลัมน์ รูป)
  * GET  ?a=load            → { ok, version, plans: { "W1|คลังและขนส่ง": { plan, by, at } } }
  * POST {a:'save', key, plan, by}  (Content-Type text/plain) → { ok, at }
  *
@@ -10,7 +11,7 @@
  *  K บันทึกโดย | L เวลาบันทึก | M ข้อมูลแอป (ห้ามแก้ — แอปอ่านช่องนี้)
  * Deploy: การทำให้ใช้งานได้ ▸ เว็บแอป · เรียกใช้ในฐานะ "ฉัน" · ผู้มีสิทธิ์ "ทุกคน"
  */
-var GS_VERSION = '1.2';
+var GS_VERSION = '1.3';
 var SHEET_ID = '1VBsJ8agEuLkifni5kHe1t4owQngseBU2ddJQz5ESZeU';
 var TAB = 'แผนกำลังคน';
 var HEAD = ['ศูนย์', 'แผนก', 'หน่วยรถ', 'รหัสรถ', 'คนขับ', 'ผู้ช่วย 1', 'ผู้ช่วย 2', 'ผู้ช่วย 3', 'หมายเหตุ', 'ขาด (คน)', 'บันทึกโดย', 'เวลาบันทึก', 'ข้อมูลแอป (ห้ามแก้)'];
@@ -31,6 +32,7 @@ function doGet(e) {
   var a = (e && e.parameter && e.parameter.a) || 'load';
   try {
     if (a === 'ping') return out_({ ok: true, version: GS_VERSION });
+    if (a === 'photos') return out_({ ok: true, version: GS_VERSION, photos: photos_() });
     return out_({ ok: true, version: GS_VERSION, plans: readPlans_() });
   } catch (err) {
     return out_({ ok: false, version: GS_VERSION, error: String(err && err.message || err) });
@@ -187,4 +189,72 @@ function writePlan_(c, d, plan, by, at) {
 function setup() {
   var sh = sheet_();
   Logger.log('แท็บ %s พร้อม · แบบใหม่=%s · แผนที่บันทึกแล้ว=%s', TAB, isNewLayout_(sh), Object.keys(readPlans_()).length);
+}
+
+/* ---------- รูปพนักงานพม่า (v1.3) ----------
+ * ชีท "ทะเบียนพม่า" เก็บรูปแบบ "รูปในเซลล์" (คอลัมน์ K) ซึ่งเปิดจากหน้าเว็บตรงๆ ไม่ได้
+ * syncMmPhotos() คัดลอกรูปไปไว้ในโฟลเดอร์ไดรฟ์ (ตั้งชื่อไฟล์ รหัส|ชื่อ|ชื่อเล่น) แล้วแอปดึงรูปผ่าน ?a=photos
+ * อ่านเฉพาะ ชื่อ/ชื่อเล่น/รหัสพนง./รูป เท่านั้น — ไม่แตะเลขพาส/ใบอนุญาต/ประกันสังคม
+ * กด "เรียกใช้" syncMmPhotos ครั้งแรก 1 ครั้ง (ให้สิทธิ์) → ตั้งให้ทำเองทุกวันตี 5 อัตโนมัติ
+ */
+var MM_ID = '1ytCtNCYMxkplzUq349mdwtqpgfIPPdp_ZtARWIXV-84';
+var MM_TAB = 'ทะเบียนพม่า';
+var PH_FOLDER = 'Rattana กำลังคน · รูปพนักงานพม่า';
+
+function phFolder_() {
+  var it = DriveApp.getFoldersByName(PH_FOLDER);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(PH_FOLDER);
+}
+
+function syncMmPhotos() {
+  var t0 = Date.now();
+  if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'syncMmPhotos'; })) {
+    ScriptApp.newTrigger('syncMmPhotos').timeBased().everyDays(1).atHour(5).create();
+  }
+  var sh = SpreadsheetApp.openById(MM_ID).getSheetByName(MM_TAB);
+  var n = sh.getLastRow() - 1;
+  if (n < 1) return;
+  var H = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).replace(/\s+/g, ''); });
+  var col = function (name) { return H.indexOf(name); };
+  var iN = col('ชื่อ'), iK = col('ชื่อเล่น'), iC = col('รหัสพนง.'), iP = col('รูป');
+  if (iN < 0 || iP < 0) throw new Error('ไม่พบหัวคอลัมน์ ชื่อ / รูป ในแท็บ ' + MM_TAB);
+  var last = Math.max(iN, iK, iC, iP) + 1;
+  var v = sh.getRange(2, 1, n, last).getValues();
+  var folder = phFolder_(), have = {}, files = folder.getFiles();
+  while (files.hasNext()) { var f = files.next(); have[String(f.getName()).split('|').slice(0, 2).join('|')] = 1; }
+  var added = 0, fail = 0;
+  for (var i = 0; i < v.length; i++) {
+    if (Date.now() - t0 > 280000) break;          // เหลือทำต่อรอบหน้า
+    var r = v[i], img = r[iP];
+    var name = String(r[iN] || '').replace(/\s+/g, ' ').trim();
+    var code = iC >= 0 ? String(r[iC] || '').trim() : '';
+    var nick = iK >= 0 ? String(r[iK] || '').trim() : '';
+    if (!name || !img || typeof img.getContentUrl !== 'function') continue;
+    var k = code + '|' + name;
+    if (have[k]) continue;
+    try {
+      var blob = UrlFetchApp.fetch(img.getContentUrl()).getBlob();
+      var f2 = folder.createFile(blob).setName(k + '|' + nick);
+      try { f2.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); }
+      catch (e1) { try { f2.setSharing(DriveApp.Access.DOMAIN_WITH_LINK, DriveApp.Permission.VIEW); } catch (e2) {} }
+      have[k] = 1; added++;
+    } catch (e) { fail++; Logger.log('แถว ' + (i + 2) + ' ' + name + ': ' + e); }
+  }
+  CacheService.getScriptCache().remove('mmPhotos');
+  Logger.log('เพิ่มรูปใหม่ ' + added + ' · ไม่สำเร็จ ' + fail + ' · รวมในโฟลเดอร์ ' + Object.keys(have).length);
+}
+
+function photos_() {
+  var c = CacheService.getScriptCache(), hit = c.get('mmPhotos');
+  if (hit) return JSON.parse(hit);
+  var it = DriveApp.getFoldersByName(PH_FOLDER), list = [];
+  if (it.hasNext()) {
+    var files = it.next().getFiles();
+    while (files.hasNext()) {
+      var f = files.next(), p = String(f.getName()).split('|');
+      if (p.length >= 2) list.push([p[1], p[2] || '', p[0], f.getId()]);
+    }
+  }
+  c.put('mmPhotos', JSON.stringify(list), 21600);
+  return list;
 }
