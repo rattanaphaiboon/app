@@ -1,5 +1,5 @@
 /**
- * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.1
+ * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.2
  * สคริปต์แยก (standalone) เปิดชีท "2. ค่างาน" ด้วย openById · เขียนเฉพาะแท็บ "แผนกำลังคน"
  *
  * GET  ?a=load            → { ok, version, plans: { "W1|คลังและขนส่ง": { plan, by, at } } }
@@ -10,7 +10,7 @@
  *  K บันทึกโดย | L เวลาบันทึก | M ข้อมูลแอป (ห้ามแก้ — แอปอ่านช่องนี้)
  * Deploy: การทำให้ใช้งานได้ ▸ เว็บแอป · เรียกใช้ในฐานะ "ฉัน" · ผู้มีสิทธิ์ "ทุกคน"
  */
-var GS_VERSION = '1.1';
+var GS_VERSION = '1.2';
 var SHEET_ID = '1VBsJ8agEuLkifni5kHe1t4owQngseBU2ddJQz5ESZeU';
 var TAB = 'แผนกำลังคน';
 var HEAD = ['ศูนย์', 'แผนก', 'หน่วยรถ', 'รหัสรถ', 'คนขับ', 'ผู้ช่วย 1', 'ผู้ช่วย 2', 'ผู้ช่วย 3', 'หมายเหตุ', 'ขาด (คน)', 'บันทึกโดย', 'เวลาบันทึก', 'ข้อมูลแอป (ห้ามแก้)'];
@@ -167,6 +167,7 @@ function writePlan_(c, d, plan, by, at) {
   order.forEach(function (k) { all = all.concat(blocks[k]); });
 
   sh.clear();
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearDataValidations();   // ดรอปดาวน์จากร่างเดิม (เช่น A = พรีปลีก/พรีส่ง) ทำให้เขียนไม่ได้
   sh.getRange(1, 1, 1, NC).setValues([HEAD]).setFontWeight('bold').setBackground('#011e3e').setFontColor('#ffffff');
   if (all.length) {
     sh.getRange(2, 1, all.length, NC).setValues(all);
