@@ -1,5 +1,5 @@
 /**
- * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.0
+ * Rattana กำลังคน · วางแผนกำลังคน — หลังบ้าน v1.1
  * สคริปต์แยก (standalone) เปิดชีท "2. ค่างาน" ด้วย openById · เขียนเฉพาะแท็บ "แผนกำลังคน"
  *
  * GET  ?a=load            → { ok, version, plans: { "W1|คลังและขนส่ง": { plan, by, at } } }
@@ -10,7 +10,7 @@
  *  K บันทึกโดย | L เวลาบันทึก | M ข้อมูลแอป (ห้ามแก้ — แอปอ่านช่องนี้)
  * Deploy: การทำให้ใช้งานได้ ▸ เว็บแอป · เรียกใช้ในฐานะ "ฉัน" · ผู้มีสิทธิ์ "ทุกคน"
  */
-var GS_VERSION = '1.0';
+var GS_VERSION = '1.1';
 var SHEET_ID = '1VBsJ8agEuLkifni5kHe1t4owQngseBU2ddJQz5ESZeU';
 var TAB = 'แผนกำลังคน';
 var HEAD = ['ศูนย์', 'แผนก', 'หน่วยรถ', 'รหัสรถ', 'คนขับ', 'ผู้ช่วย 1', 'ผู้ช่วย 2', 'ผู้ช่วย 3', 'หมายเหตุ', 'ขาด (คน)', 'บันทึกโดย', 'เวลาบันทึก', 'ข้อมูลแอป (ห้ามแก้)'];
@@ -49,7 +49,12 @@ function doPost(e) {
     var lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
-      var at = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
+      // กันเขียนทับ: มีคนบันทึกแผนเดียวกันหลังจากที่แอปนี้โหลดไป → ถามก่อน (force = ยืนยันทับ)
+      var cur = readPlans_()[key];
+      if (cur && !b.force && String(b.base || '') !== cur.at) {
+        return out_({ ok: false, conflict: true, by: cur.by, at: cur.at, version: GS_VERSION });
+      }
+      var at = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
       writePlan_(m[1], m[2], cleanPlan_(plan), String(b.by || '').slice(0, 120), at);
       return out_({ ok: true, version: GS_VERSION, at: at });
     } finally {
@@ -99,11 +104,14 @@ function readPlans_() {
 }
 
 function fmt_(v) {
-  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
+  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   return String(v || '');
 }
 
 /* ชื่อที่แสดงในชีท: "?ชื่อ" = ชื่อที่ไม่พบในค่างาน → แสดงชื่อเฉยๆ · id = ชื่อ-สกุล → ใช้ชื่อเล่นที่แอปส่งมา (nick) */
+/* ใส่ ' นำหน้า กันชีทแปลงเป็นวันที่/สูตร (เช่น 80-5865, =...) */
+function txt_(v) { v = String(v == null ? '' : v); return v ? "'" + v : ''; }
+
 function rowsFor_(c, d, plan, by, at) {
   var rows = [];
   plan.groups.forEach(function (g) {
@@ -120,7 +128,7 @@ function rowsFor_(c, d, plan, by, at) {
         var part = cells.slice(i, i + 4);
         while (part.length < 4) part.push('');
         var first = i === 0;
-        rows.push([c, d, g.name, u.code + (first ? '' : ' (ต่อ)')].concat(part).concat([first ? note : '', first ? need : '', first ? by : '', first ? at : '', '']));
+        rows.push([c, d, txt_(g.name), txt_(u.code + (first ? '' : ' (ต่อ)'))].concat(part.map(txt_)).concat([first ? note : '', first ? need : '', first ? txt_(by) : '', first ? "'" + at : '', '']));
       }
     });
   });
@@ -134,6 +142,8 @@ function writePlan_(c, d, plan, by, at) {
   if (isNewLayout_(sh) && sh.getLastRow() >= 2) {
     keep = sh.getRange(2, 1, sh.getLastRow() - 1, NC).getValues().filter(function (r) {
       return String(r[0]).trim() && !(String(r[0]).trim() === c && String(r[1]).trim() === d);
+    }).map(function (r) {
+      return r.map(function (v, i) { return (i === 9 || i === NC - 1 || typeof v !== 'string' || !v) ? v : "'" + v; });
     });
   } else if (sh.getLastRow() >= 1) {
     // แท็บแบบเดิม (ร่างที่ทำมือ) — เก็บสำเนาไว้แท็บสำรองก่อนเปลี่ยนรูปแบบ
