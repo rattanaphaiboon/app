@@ -17,7 +17,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales — v8.800</title>
+<title>Rattana Sales — v8.801</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -7280,7 +7280,7 @@ body.dark .rs-pbill.bad{background:rgba(248,113,113,.2);color:#fca5a5}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v8.800 · 2026-12-15</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v8.801 · 2026-12-15</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -7291,7 +7291,7 @@ body.dark .rs-pbill.bad{background:rgba(248,113,113,.2);color:#fca5a5}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v8.800</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v8.801</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -15120,6 +15120,10 @@ async function postToAppsScript(payload, _retries) {
         const _nid = await _oidReissuePayload(payload);
         if (_nid) { attempt--; continue; }
       }
+      if (data && data.ok === false && data.quotaBlocked && payload.action === 'appendOrderBatch') {   // v8.801 คำตอบสุดท้าย — ไม่ retry ไม่เข้าคิว
+        try { _qbDrop(payload.rows, data); } catch (eQ) {}
+        return data;
+      }
       if (data && data.ok === false && queueableAction(payload.action)) {
         throw new Error('หลังบ้านตอบ ok:false: ' + String(data.error || 'unknown').slice(0, 120));
       }
@@ -15335,6 +15339,9 @@ const writeQueue = {
           if (data && data.ok === false && data.idTaken && item.payload && item.payload.action === 'appendOrderBatch') {   // v8.791
             const _nid = await _oidReissuePayload(item.payload);
             throw new Error(_nid ? ('เลขชนใบเก่า เปลี่ยนเป็น ' + _nid + ' แล้ว ส่งรอบหน้า') : 'เลขชนใบเก่า เปลี่ยนเลขไม่ได้');
+          }
+          if (data && data.ok === false && data.quotaBlocked && item.payload && item.payload.action === 'appendOrderBatch') {   // v8.801 ทิ้งจากคิว (คำตอบสุดท้าย)
+            doneIds[item.id] = 1; try { _qbDrop(item.payload.rows, data); } catch (eQ) {} continue;
           }
           if (!data || data.ok === false) throw new Error('app ok:false: ' + ((data && data.error) || 'unknown'));
           doneIds[item.id] = 1;
@@ -50939,6 +50946,7 @@ async function confirmOrder() {
         }
       } else {
         console.error('[Rattana Sales] Order NOT fully synced to sheet', orderId, result);
+        if (result && result.mode === 'quota-blocked') { /* v8.801 _qbDrop แจ้งแล้ว */ } else
         showToast(`⚠️ ${orderId} ยังไม่ครบ (${result?.written || 0}/${result?.total || cart.length}) — กด retry ใน Orders`, 'warning');
       }
       try { _persistPendingOrders(); } catch (_e) {}   // v8.218: synced=true → ลบจาก disk · ยังไม่ครบ → คงไว้ส่งซ้ำ
@@ -51329,6 +51337,46 @@ window._giftEa03 = _giftEa03;
 function _swKey(orderId){ return 'rsa_submit_' + orderId; }
 function _swSave(rec){ try { localStorage.setItem(_swKey(rec.orderId), JSON.stringify(rec)); } catch (e) {} }
 function _swGet(orderId){ try { return JSON.parse(localStorage.getItem(_swKey(orderId)) || 'null'); } catch (e) { return null; } }
+/* ═══ v8.801 (brief โควต้า 3 ชั้น ข้อ 5 · Code.gs v8.409): หลังบ้านปฏิเสธเพราะโควต้าศูนย์เกิน (quotaBlocked) = คำตอบสุดท้าย
+   ใบนี้ไม่ได้ลงระบบ → เอาออกจากรายการรอส่ง + ลบใบเสร็จ (ไม่ส่งซ้ำ ไม่เข้าคิว) · ตะกร้าว่างและยังอยู่ร้านเดิม = ใส่ของกลับให้แก้แล้วส่งใหม่
+   quotaCheckFail (เช็คกับศูนย์ไม่ได้ชั่วคราว) ≠ ตัวนี้ — ยังลองส่งใหม่ตามปกติ */
+function _qbOrderIds(rows) { return Object.keys((rows || []).reduce(function (a, r) { const o = String((r && r.orderId) || '').trim(); if (o) a[o] = 1; return a; }, {})); }
+function _qbDrop(rows, res) {
+  const ids = _qbOrderIds(rows);
+  const msgs = ((res && res.quota) || []).map(function (q) { return String(q.msg || q.name || ''); }).filter(Boolean);
+  ids.forEach(function (id) {
+    const ix = (submittedOrders || []).findIndex(function (o) { return o && o.id === id; });
+    const o = ix >= 0 ? submittedOrders[ix] : null;
+    if (ix >= 0) submittedOrders.splice(ix, 1);
+    _swClear(id);
+    try { SHEET_DATA.orders = (SHEET_DATA.orders || []).filter(function (r) { return !(r && r._localOnly && String(r.orderId || '').trim() === id); }); } catch (e) {}
+    try { const q = writeQueue.get().filter(function (it) { return !(it && it.payload && it.payload.action === 'appendOrderBatch' && _qbOrderIds(it.payload.rows).indexOf(id) >= 0); }); writeQueue.save(q); } catch (e) {}
+    let back = false;
+    try {
+      if (o && Array.isArray(o.items) && o.items.length && (!cart || !cart.length) && String(currentShopId || '') === String(o.shopId || '')) {
+        cart = o.items.map(function (c) { return Object.assign({}, c); }); back = true;
+        try { if (typeof _saveCartDraft === 'function') _saveCartDraft(); } catch (e) {}
+        try { if (typeof updateCartBar === 'function') updateCartBar(); } catch (e) {}
+      }
+    } catch (e) {}
+    try { console.warn('[quotaBlocked]', id, msgs.join(' | ')); } catch (e) {}
+    try {
+      const html = '<div class="modal" style="max-width:400px;padding:0">'
+        + '<div style="padding:18px 18px 8px"><div style="font-size:16px;font-weight:900;color:#B91C1C;line-height:1.35">ออเดอร์ยังไม่ลงระบบ — โควต้าศูนย์ไม่พอ</div>'
+        + '<div style="font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere">' + escapeHtml(id) + (o && o.shopName ? ' · ' + escapeHtml(o.shopName) : '') + '</div></div>'
+        + '<div style="padding:4px 18px 4px">' + (msgs.length ? msgs : [String((res && res.error) || 'โควต้าเกิน')]).map(function (m) {
+            return '<div style="font-size:13px;line-height:1.5;background:rgba(220,38,38,.08);border:1px solid rgba(220,38,38,.3);border-radius:10px;padding:9px 11px;margin-bottom:7px;overflow-wrap:anywhere">' + escapeHtml(m) + '</div>'; }).join('')
+        + '<div style="font-size:12.5px;line-height:1.5;color:var(--text);margin-top:4px">' + (back ? 'ใส่สินค้ากลับในตะกร้าแล้ว — ลดหรือลบสินค้าโควต้าแล้วกดส่งใหม่' : 'ใบนี้ถูกยกเลิก ไม่ต้องส่งซ้ำ — คีย์ใหม่โดยลดหรือลบสินค้าโควต้า') + '</div></div>'
+        + '<div style="padding:12px 18px 16px"><button class="btn btn-primary btn-block" onclick="closeCardModal()">รับทราบ</button></div></div>';
+      openCardModal(html);
+      const ov = document.getElementById('cardModalOverlay'); if (ov) ov.style.zIndex = '2600';
+    } catch (e) { try { showToast('ออเดอร์ ' + id + ' ไม่ลงระบบ — ' + (msgs[0] || 'โควต้าเกิน'), 'error'); } catch (e2) {} }
+  });
+  try { _persistPendingOrders(); } catch (e) {}
+  try { if (window._qlSt) window._qlSt.t = 0; if (typeof _qlFetch === 'function') _qlFetch(0); } catch (e) {}
+  try { if (typeof rerenderCurrentScreen === 'function') rerenderCurrentScreen(); } catch (e) {}
+}
+window._qbDrop = _qbDrop;
 function _swClear(orderId){ try { localStorage.removeItem(_swKey(orderId)); } catch (e) {} }
 function _swMark(orderId, status, actualCount){ const r = _swGet(orderId); if (!r) return; r.status = status; if (actualCount != null) r.actualCount = actualCount; _swSave(r); }
 function _swAll(){
@@ -51449,6 +51497,7 @@ window._swResend = async function(orderId){
   showToast('📤 กำลังส่งซ้ำ ' + orderId + '...', 'info');
   try {
     const res = await postToAppsScript({ action: 'appendOrderBatch', rows: rec.rows });   // idempotent → ลงเฉพาะที่ขาด
+    if (res && res.quotaBlocked) { _renderSubmitWatch(); return; }   // v8.801 _qbDrop แจ้ง+ลบใบเสร็จแล้ว
     if (!res || res.ok === false) throw new Error('resend not ok');
     orderId = _oidCur(orderId);   // v8.791 เลขชน → เปลี่ยนเลขแล้ว
     let actual = null;
@@ -51853,6 +51902,7 @@ async function pushOrderToSheet(orderId, shop, items, now, notes, deliveryDate, 
       // Single-batch path (covers ~95% of real orders)
       const res = await postToAppsScript({ action: 'appendOrderBatch', rows });
       console.log('[Rattana Sales] Batch pushed:', orderId, rows.length, 'rows →', res);
+      if (res && res.quotaBlocked) return { ok: false, written: 0, total: rows.length, mode: 'quota-blocked', quota: res.quota };   // v8.801
       if (!res || res.ok === false) throw new Error('Batch response not ok: ' + JSON.stringify(res));
       written = rows.length;
     } else {
@@ -51863,6 +51913,7 @@ async function pushOrderToSheet(orderId, shop, items, now, notes, deliveryDate, 
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
         const res = await postToAppsScript({ action: 'appendOrderBatch', rows: chunk });
+        if (res && res.quotaBlocked) return { ok: false, written: written, total: rows.length, mode: 'quota-blocked', quota: res.quota };   // v8.801
         if (!res || res.ok === false) {
           throw new Error(`Chunk ${i+1}/${chunks.length} failed: ` + JSON.stringify(res));
         }
