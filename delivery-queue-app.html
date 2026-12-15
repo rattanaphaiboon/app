@@ -2456,7 +2456,7 @@ body.dark .dqc-who .o.on{background:#33290F}
   <div class="topnav-inner">
     <div class="logo-box">🚛</div>
     <div class="logo-text">
-      <div class="logo-title">จัดคิวรถส่งสินค้า <span class="app-version">v9.703</span></div>
+      <div class="logo-title">จัดคิวรถส่งสินค้า <span class="app-version">v9.704</span></div>
       <div class="logo-sub"></div>
     </div>
     <div class="nav-tabs">
@@ -9333,6 +9333,8 @@ async function loadKeepdata(silent=false){
   try{
     const rows=await fetchSheet('Keepdata');
     try{ _xwTakenBuild(rows); }catch(e){ console.warn('[xw taken]',e); }   // v9.666
+    try{ _puKdOther=rows.map(_kdRowMap).filter(r=>r.plate&&r.deliveryDate&&r.warehouse&&r.warehouse!==currentWarehouse&&r.status!=='เอาออก'&&String(r.ref||'').indexOf(PU_PREFIX)!==0);   // v9.704: หน้าขนของกลับเห็นรถคลังอื่น
+      _puKdOther.forEach(r=>{ if(!validGps(r.lat,r.lng)){r.lat=0;r.lng=0;} }); }catch(e){ _puKdOther=[]; }
     keepData=rows.map(_kdRowMap).filter(r=>r.plate&&r.deliveryDate&&(!r.warehouse||r.warehouse===currentWarehouse));  // v9.39: กรองเฉพาะคลังปัจจุบัน (แถวเก่าไม่มีคลัง=เก็บไว้ก่อน)
     // v9.90: แยกแถว "เที่ยวขนของกลับ" (เลขบิลขึ้นต้น PU-) ออกจากบิลจริง ไม่งั้นจะถูกนับเป็นร้าน/หน่วยจัดรถ
     keepPickups=keepData.filter(r=>String(r.ref||'').indexOf(PU_PREFIX)===0);
@@ -21383,13 +21385,15 @@ async function puEdit(id){
 //   v9.129: อ่านจากแผนที่บันทึกลงชีทแล้วของวันที่ขน
 //   v9.139: คนขับคนเดียวขับหลายคันในวันเดียวได้ → รวมเป็นแถวเดียว ต่อคิวทุกเที่ยวทุกคัน
 //           เพราะเขาจะว่างจริงก็ต่อเมื่อจบงานคันสุดท้าย · ความจุที่รับได้ = คันที่จบงานด้วย
+// v9.704: user "หน้าขนของกลับ ให้เห็นรถทุกคันที่มีงานของทุกคลังได้เลย" → แถว Keepdata คลังอื่น (_puKdOther) + คิดเวลาจากคลังของคันนั้น (สลับ HQ ชั่วคราว)
+let _puKdOther=[];
 function _puFleetRows(){
   const dd=_puTheDate();
-  const key=dd+'|s'+((keepData||[]).length)+'|'+_puRows.length+'|'+[DQ_DEPART,DQ_RELOAD,DQ_LUNCH,DQ_DWELL_PAD,JSON.stringify(DQ_SPC)].join(',')+'|'+JSON.stringify(_etaOptAll()).length;   // v9.696
+  const key=dd+'|s'+((keepData||[]).length)+'|o'+_puKdOther.length+'|'+_puRows.length+'|'+[DQ_DEPART,DQ_RELOAD,DQ_LUNCH,DQ_DWELL_PAD,JSON.stringify(DQ_SPC)].join(',')+'|'+JSON.stringify(_etaOptAll()).length;   // v9.696
   if(_puFleet&&_puFleetKey===key)return _puFleet;
-  const byTruck={};
-  (keepData||[]).forEach(r=>{ if(!r.plate||!dd||r.deliveryDate!==dd)return;
-    const tr=(+r.trip||1);
+  const byTruck={}, whOf={};
+  (keepData||[]).concat(_puKdOther).forEach(r=>{ if(!r.plate||!dd||r.deliveryDate!==dd)return;
+    const tr=(+r.trip||1); if(!whOf[r.plate])whOf[r.plate]=r.warehouse||currentWarehouse;
     const t=(byTruck[r.plate]=byTruck[r.plate]||{}); (t[tr]=t[tr]||[]).push(r); });
 
   // จับกลุ่มตามคนขับ (ไม่รู้ชื่อคนขับ = แยกตามคัน)
@@ -21398,13 +21402,16 @@ function _puFleetRows(){
     let drv='';
     Object.keys(byTruck[plate]).forEach(tr=>byTruck[plate][tr].forEach(b=>{ if(!drv&&b.driver)drv=String(b.driver).trim(); }));
     if(!drv){ const t0=(TRUCKS||[]).find(x=>x.plate===plate)||{}; drv=(t0.driver||'').trim(); }
-    const k=drv?('D|'+drv):('P|'+plate);
-    (grp[k]=grp[k]||{driver:drv,plates:[]}).plates.push(plate);
+    const wh=whOf[plate]||currentWarehouse, k=wh+'|'+(drv?('D|'+drv):('P|'+plate));   // v9.704: คนละคลังไม่รวมแถว
+    (grp[k]=grp[k]||{driver:drv,plates:[],wh:wh}).plates.push(plate);
   });
 
   const rows=[];
+  const _hq0={lat:HQ.lat,lng:HQ.lng};
   Object.keys(grp).forEach(k=>{
     const G=grp[k];
+    const _W=(typeof WAREHOUSES!=='undefined'&&WAREHOUSES[G.wh])||null; if(_W){ HQ.lat=_W.lat; HQ.lng=_W.lng; }   // v9.704: ออก/กลับคลังของคันนั้น
+    try{
     // ทุกขา (คัน+เที่ยว) เรียงตามเที่ยว แล้วค่อยตามทะเบียน
     const legsIn=[];
     G.plates.forEach(plate=>Object.keys(byTruck[plate]).map(Number).sort((a,b)=>a-b)
@@ -21496,7 +21503,8 @@ function _puFleetRows(){
       trips:legs.map(l=>l.tr), nTrips:legs.length, lastTrip:(legs.length?legs[legs.length-1].tr:1),
       n:nStores, d1:d1, m1:m1, drive:drive, driveMin:driveT, unload:dwellT, lunch:lunchT, start:(t0Start!=null?t0Start:DQ_DEPART), finAt:(done!=null?done:DQ_DEPART), fin:(done!=null?done-(t0Start!=null?t0Start:DQ_DEPART):0), legs:legs, noGps:noGps,   // v9.477 · v9.696 finAt = นาฬิกา
       lastName:last?((last.district||'')+(last.province?' '+last.province:'')).trim():'',
-      lastKm:last?haversine(HQ.lat,HQ.lng,last.lat,last.lng):0});
+      lastKm:last?haversine(HQ.lat,HQ.lng,last.lat,last.lng):0, wh:G.wh});
+    } finally { HQ.lat=_hq0.lat; HQ.lng=_hq0.lng; }
   });
   rows.sort((a,b)=>(a.nTrips-b.nTrips)||(a.finAt-b.finAt));   // v9.696
   if(!rows.length)try{ console.log('🔄 ตารางรถขนกลับ = 0 คัน',
@@ -21554,7 +21562,7 @@ function _puFleetTable(){
       const tag=tk==='done'?'<span class="pu4-tag used">รับงานขนกลับแล้ว</span>':tk==='wait'?'<span class="pu4-tag wait">มีคำขอรอยืนยัน</span>':pick?'<span class="pu4-tag ok">ว่างเร็ว</span>':'';
       const tl=l=>(multi?_puEsc(l.plate)+' ':'')+'ท.'+l.tr;
       return `<tr class="rw${pick?' best':''}${tk?' tk-'+tk:''}" title="กดดูรายละเอียดรายเที่ยว/รายร้าน" onclick="puDrvPop('${_puEsc(key).replace(/'/g,'&#39;')}')">
-        <td><b>${r.driver?_puEsc(r.driver):(r.nick?_puEsc(r.nick):_puEsc(r.plate))}</b>${tag}<div class="sub">${r.nick?_puEsc(r.nick)+' · ':''}${_puEsc(r.type||'')}${multi?' · <em>ชื่อซ้ำ '+pls.length+' คัน</em>':''}<span class="mo"> · ${pls.map(_puEsc).join(' + ')}</span></div></td>
+        <td>${(r.wh&&r.wh!==currentWarehouse)?`<span class="pu4-wh" title="รถคลัง ${_puEsc(r.wh)} (เวลาคิดจากคลัง ${_puEsc(r.wh)})">${_puEsc(r.wh)}</span>`:''}<b>${r.driver?_puEsc(r.driver):(r.nick?_puEsc(r.nick):_puEsc(r.plate))}</b>${tag}<div class="sub">${r.nick?_puEsc(r.nick)+' · ':''}${_puEsc(r.type||'')}${multi?' · <em>ชื่อซ้ำ '+pls.length+' คัน</em>':''}<span class="mo"> · ${pls.map(_puEsc).join(' + ')}</span></div></td>
         <td class="hm">${pls.map(_puEsc).join('<br>')}</td>
         <td>${r.legs.map(l=>'<span class="pu4-pl">'+tl(l)+' '+_hhmm(l.start)+'–'+_hhmm(l.done)+'</span>').join('')}</td>
         <td class="hm r">${r.n}</td>
@@ -21683,7 +21691,8 @@ function renderPickupPage(){
   const wait=_puRows.filter(p=>p.status!==PU_DONE), done=_puRows.filter(p=>p.status===PU_DONE);
   const meta=document.getElementById('puPageMeta');
   if(meta){
-    const d=_manualDay?_manualDay.full:'';
+    // v9.704: user "รอบส่ง ไม่เปลี่ยนตามวันที่เลือก" — เดิมใช้ _manualDay (วันของแผนจัดรถ) → ใช้วันของวันที่ขนที่เลือกอยู่
+    const _pd=_puTheDate()?parseAnyDate(_puTheDate()):null, d=_pd?['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'][_pd.getDay()]:'';
     meta.innerHTML=`<span class="pu2-title">🔄 ขนของกลับ</span><span class="pu-chip pu2-cw">รอจัดรถ <b>${wait.length}</b></span><span class="pu-chip pu2-cd">ยืนยันแล้ว <b>${done.length}</b></span>`
       +(d?`<span class="pu-chip">📅 รอบส่ง ${d}</span>`:'')
       +`<span class="pk-dchip" style="font-size:11.5px;font-weight:700;color:#5B3FA0" title="เลือกวันที่จะไปขนของกลับ — คนละช่องกับวันที่ส่งของแผนจัดรถ">🚚 วันที่ขน ${dqCalBar('pickup')}</span>`
@@ -27573,6 +27582,7 @@ setInterval(()=>{ try{ if(!NJH_AUTO)return; if(_njt||document.getElementById('nj
 #tab-pickup .pu4 td.t{font-size:19px;font-weight:800;color:#1C1C1E;font-variant-numeric:tabular-nums;white-space:nowrap}
 #tab-pickup .pu4 tr.best td.t{color:#15803D}
 #tab-pickup .pu4 td.go{color:#A1A1AA;font-size:20px;width:18px;text-align:center}
+#tab-pickup .pu4 .pu4-wh{display:inline-block;background:#FFF1E0;color:#B45309;border-radius:6px;padding:0 6px;font-size:11px;font-weight:800;margin-right:5px;vertical-align:1px}
 #tab-pickup .pu4 .pu4-pl{display:table;border:0;background:#EEF0FF;color:#4338CA;border-radius:6px;padding:1px 7px;font-size:11.5px;font-weight:700;margin:1px 0;white-space:nowrap}
 #tab-pickup .pu4 td:first-child{white-space:nowrap}
 #tab-pickup .pu4 td.hm{font-size:12.5px}
