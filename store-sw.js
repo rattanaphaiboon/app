@@ -18,6 +18,7 @@ self.addEventListener('push', e => {
       const sub = await self.registration.pushManager.getSubscription();
       const res = await fetch(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'pushPeek', endpoint: sub ? sub.endpoint : '' }) });
       msgs = ((await res.json()).msgs) || [];
+      msgs = msgs.filter(m => !(m && String(m.id || '').indexOf('C|') === 0));   // ปิดเซลล์เข้าเก็บไว้ก่อน (ยังไม่เริ่มใช้)
     } catch (err) {}
     const seen = await seenIds();
     let fresh = msgs.filter(m => m && m.id && !seen.includes(m.id));
