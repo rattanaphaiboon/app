@@ -110,6 +110,9 @@ APPS=(
   rattana-manpower.gs
   rattana-manpower-data.json
   rattana-manpower-team.html
+  rattana-manpower-hire.html
+  rattana-manpower-plan.html
+  rattana-manpower-plan.gs
   rattana-manpower.webmanifest
   rattana-manpower-team.webmanifest
   manpower-icon.svg
@@ -145,6 +148,12 @@ APPS=(
   hr-chat-icon-180.png
   hr-chat-icon-192.png
   hr-chat-icon-512.png
+  rattana-orientation.html
+  orientation/exec-apinya.png
+  orientation/exec-peerapat.png
+  orientation/exec-somphop.png
+  orientation/exec-surat.png
+  orientation/exec-thanaporn.png
 )
 
 DRY=0
