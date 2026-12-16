@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>Rattana ยอดหนี้คงค้าง v7.37</title>
+<title>Rattana ยอดหนี้คงค้าง v7.38</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -1014,7 +1014,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver">v7.37</span>
+      <span class="app-ver">v7.38</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -6364,19 +6364,22 @@ function renderPaidDocList(){
   const sorted = [...qrCurrentBills].sort((a,b) => (a.amount >= 0 && b.amount < 0) ? -1 : (a.amount < 0 && b.amount >= 0) ? 1 : 0);
   list.innerHTML = sorted.map(b => {
     const isCN = b.amount < 0;
-    return `<label class="paid-doc-item">
-      <input type="checkbox" class="paid-doc-cb" data-doc="${b.docNo}" checked onchange="onDocCheckChange()">
-      <span class="di-doc">${b.docNo}</span>
-      <span class="di-date">${b.docDate||''}</span>
-      <span class="di-amt ${isCN?'neg':'pos'}">${isCN?'-':''}${fmtBaht(Math.abs(b.amount))}</span>
+    const lk = storeLocked(b.docNo);   // v7.38: จ่ายหน้าร้านรอบัญชีรับทราบ → ล็อกบิล
+    return `<label class="paid-doc-item"${lk ? ' style="background:#f6f0ff;cursor:not-allowed" onclick="storeLockWarn();return false"' : ''}>
+      <input type="checkbox" class="paid-doc-cb" data-doc="${b.docNo}" ${lk ? 'disabled' : 'checked'} onchange="onDocCheckChange()">
+      <span class="di-doc"${lk ? ' style="color:#999"' : ''}>${b.docNo}</span>
+      <span class="di-date"${lk ? ' style="color:#999"' : ''}>${b.docDate||''}</span>
+      <span class="di-amt ${isCN?'neg':'pos'}"${lk ? ' style="color:#999"' : ''}>${isCN?'-':''}${fmtBaht(Math.abs(b.amount))}</span>
       ${isCN?`<span class="di-cn">${cnLabel()}</span>`:'<span></span>'}
+      ${lk ? '<span style="grid-column:1/-1;font-size:12px;color:#5b2fa6;font-weight:700;line-height:1.5">🔒 แจ้งจ่ายหน้าร้านไว้ · แนบจ่ายไม่ได้จนกว่าบัญชีจะกดรับทราบ</span>' : ''}
     </label>`;
   }).join('');
   updatePayTotals();
+  if (sorted.some(b => storeLocked(b.docNo))) setTimeout(storeLockWarn, 150);   // v7.38: เตือนทันทีที่กดแนบ
 }
 
 function paidDocsToggleAll(){
-  const cbs = document.querySelectorAll('.paid-doc-cb');
+  const cbs = document.querySelectorAll('.paid-doc-cb:not(:disabled)');   // v7.38: ข้ามบิลที่ล็อก
   const allChecked = [...cbs].every(c => c.checked);
   cbs.forEach(c => c.checked = !allChecked);
   onDocCheckChange();
@@ -6460,6 +6463,8 @@ async function fileToBase64(file){
 }
 
 async function submitPayment(){
+  const lockedDocs = [...document.querySelectorAll('.paid-doc-cb:checked')].map(cb => cb.dataset.doc).filter(storeLocked);   // v7.38
+  if (lockedDocs.length){ showToast('🔒 ' + lockedDocs.join(', ') + ' แจ้งจ่ายหน้าร้านไว้ · รอบัญชีรับทราบก่อนจึงแนบได้', 'error'); return; }
   if (Object.values(payRowData).some(r => r.method === 'หน้าร้าน')){ storeSave(); return; }   // v7.25
   const fkBtn = $('btnPaidConfirm');   // v6.89: สลิปน่าสงสัย → โทรบัญชีเช็กก่อน (ปิดปุ่มระหว่างรอ กันกดซ้ำ)
   if (fkBtn.disabled) return;
@@ -8716,6 +8721,23 @@ async function storeLoad(){
 }
 /* จบแล้ว = มีการชำระใน Payment Log หรือบิลหายจากหนี้ค้าง */
 function storeDone(d){ return pendingDocNos.has(d) || ((allRows || []).length > 0 && !(allRows || []).some(r => r.docNo === d)); }
+/* v7.38: บิลที่แจ้งจ่ายหน้าร้านแล้ว บัญชียังไม่กด → ล็อก ห้ามแนบจ่าย (รับทราบ/ไม่รับทราบแล้ว = ปลดล็อก) */
+function storeLocked(d){ if (!storeOn() || typeof storeRec === 'undefined') return false; const x = storeRec.get(d); return !!x && !x.ack && !storeDone(d); }
+/* v7.38: ป๊อปอัปเตือนบิลที่ล็อก (แจ้งจ่ายหน้าร้านไว้ บัญชียังไม่กด) */
+function storeLockWarn(){
+  const L = (qrCurrentBills || []).map(b => b.docNo).filter(storeLocked).map(d => storeRec.get(d));
+  if (!L.length) return;
+  let ov = $('storeLockModal');
+  if (!ov){ ov = document.createElement('div'); ov.id = 'storeLockModal'; ov.className = 'slip-ask-ov'; ov.style.zIndex = '10110'; document.body.appendChild(ov); }
+  ov.innerHTML = `<div class="slip-ask" style="border-top-color:#7a4cc2">
+    <button class="slip-ask-x" onclick="$('storeLockModal').classList.remove('show')" title="ปิด">✕</button>
+    <div class="slip-ask-hd" style="color:#5b2fa6">🔒 บิลนี้แจ้ง "จ่ายหน้าร้าน" ไว้แล้ว</div>
+    <div class="slip-ask-amts" style="border-left:4px solid #7a4cc2">${L.map(x => `<div style="display:block"><b>${escapeHtml(x.doc)}</b> · ค้าง ฿${fmtBaht(x.amt || 0)}${x.appt ? ' · นัดมาจ่าย ' + storeDM(x.appt) : ''}<br><span style="color:#6b7488;font-size:12.5px">บันทึกโดย ${escapeHtml(x.by || '-')} ${escapeHtml(x.ts ? crShortTs(x.ts) : '')}</span></div>`).join('<hr style="border:0;border-top:1px solid #eee;margin:6px 0">')}</div>
+    <div class="slip-ask-q">บัญชียังไม่ได้กดรับทราบ จึงแนบจ่ายบิลนี้ไม่ได้<div style="font-weight:500;margin-top:6px">ถ้าลูกค้าจ่ายแล้วจริง ให้แจ้งบัญชีกดรับทราบในแท็บขายเชื่อก่อน แล้วค่อยกลับมาแนบ</div>${(qrCurrentBills || []).some(b => !storeLocked(b.docNo)) ? '<div style="font-weight:500">บิลอื่นของร้านนี้ยังแนบจ่ายได้ตามปกติ</div>' : ''}</div>
+    <button class="slip-ask-btn" onclick="$('storeLockModal').classList.remove('show')">เข้าใจแล้ว</button>
+  </div>`;
+  ov.classList.add('show');
+}
 function storeList(){ return [...storeRec.values()].filter(x => !storeDone(x.doc)); }
 function storeWaitN(){ return storeOn() ? storeList().filter(x => !x.ack).length : 0; }
 function storeRowUi(id, on){
