@@ -1,5 +1,5 @@
 /**
- * Rattana Link Stats v1.0 — Apps Script
+ * Rattana Link Stats v1.1 — Apps Script
  * เก็บการกดลิงก์จาก go.html ลงชีท "Clicks" และส่งข้อมูลให้หน้า rattana-link-stats.html
  *
  * วิธีติดตั้ง
@@ -70,9 +70,38 @@ function clean_(v, max) {
   return s;
 }
 
+// v1.1: เหตุการณ์จากแอป ROO (เปิด / เข้าสู่ระบบ LINE / สั่งซื้อ) ของคนที่มาจากลิงก์
+const EVENTS_NAME = 'Events';
+const EVENT_HEADERS = ['เวลา', 'ประเภท', 'แหล่งที่มา', 'แคมเปญ', 'LINE userId', 'ชื่อ LINE', 'ชื่อร้าน', 'เลขออเดอร์', 'ยอด (บาท)', 'ID เครื่อง'];
+function events_() {
+  const ss = ss_();
+  let sh = ss.getSheetByName(EVENTS_NAME);
+  if (!sh) {
+    sh = ss.insertSheet(EVENTS_NAME);
+    sh.getRange(1, 1, 1, EVENT_HEADERS.length).setValues([EVENT_HEADERS]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('A:A').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+  }
+  return sh;
+}
+function eventRow_(d) {
+  const type = ({ open: 'เปิดแอป', login: 'เข้าสู่ระบบ', order: 'สั่งซื้อ' })[d.type];
+  if (!type) return null;
+  return [new Date(), type, clean_(d.src, 60), clean_(d.c, 60), clean_(d.uid, 60), clean_(d.lineName, 80),
+    clean_(d.shop, 120), clean_(d.orderId, 40), Number(d.total) || '', clean_(d.vid, 30)];
+}
+
 function doPost(e) {
   try {
     const d = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (d.action === 'event') {
+      const er = eventRow_(d);
+      if (!er) return ContentService.createTextOutput('skip');
+      const lk = LockService.getScriptLock();
+      lk.waitLock(10000);
+      try { events_().appendRow(er); } finally { lk.releaseLock(); }
+      return ContentService.createTextOutput('ok');
+    }
     const row = [
       new Date(),
       clean_(d.to, 30), clean_(d.src, 60), clean_(d.c, 60), clean_(d.app, 40),
@@ -93,19 +122,21 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   const key = adminKey_();
   if (!key || p.key !== key) return json_({ ok: false, error: 'key' });
-  const sh = sheet_();
-  const last = sh.getLastRow();
-  if (last < 2) return json_({ ok: true, rows: [] });
   const days = Math.min(Math.max(Number(p.days) || 365, 1), 3650);
   const since = new Date(Date.now() - days * 86400000);
-  const values = sh.getRange(2, 1, last - 1, 14).getValues();   // ไม่ส่ง User Agent
-  const rows = [];
-  values.forEach(r => {
+  return json_({ ok: true, rows: read_(sheet_(), 14, since), events: read_(events_(), EVENT_HEADERS.length, since) });
+}
+
+function read_(sh, cols, since) {
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const out = [];
+  sh.getRange(2, 1, last - 1, cols).getValues().forEach(r => {
     const t = r[0] instanceof Date ? r[0] : new Date(r[0]);
     if (isNaN(t) || t < since) return;
-    rows.push([t.toISOString()].concat(r.slice(1).map(String)));
+    out.push([t.toISOString()].concat(r.slice(1).map(String)));
   });
-  return json_({ ok: true, rows: rows });
+  return out;
 }
 
 function json_(o) {
