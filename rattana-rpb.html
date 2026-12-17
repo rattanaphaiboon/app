@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#16b9ec">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>Rattana RPB v2.3</title>
+<title>Rattana RPB v2.4</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&family=Anuphan:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -131,6 +131,12 @@ svg.chart{display:block;width:100%;height:210px}
 .tag.no{background:rgba(214,41,91,.12);color:var(--x-bad)}
 .tag.wa{background:rgba(255,184,77,.16);color:var(--x-amber)}
 .tag.ok{background:rgba(8,144,95,.12);color:var(--x-ok)}
+.tag.in{background:rgba(37,99,235,.12);color:#2563EB}
+#shopTbl td{vertical-align:top}
+.offs{margin-top:6px;display:grid;gap:4px}
+.off{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:baseline;font-size:13px}
+.off .tag{white-space:nowrap}.off b{white-space:nowrap;font-weight:700}
+@media(max-width:480px){.off{grid-template-columns:1fr auto;gap:2px 8px}.off .tag{grid-column:1/-1;justify-self:start}}
 .cnt{width:28px;height:28px;border-radius:50%;background:var(--x-raise);display:grid;place-items:center;font-family:var(--x-font-num);font-weight:700;font-size:12px;flex:none}
 
 /* ตาราง */
@@ -189,7 +195,7 @@ svg.chart{display:block;width:100%;height:210px}
 <header class="head">
   <button class="back" id="back" hidden aria-label="ย้อนกลับ"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg><span>ย้อนกลับ</span></button>
   <h1 class="one" id="appT">Rattana RPB</h1>
-  <span class="ver">v2.3</span>
+  <span class="ver">v2.4</span>
   <button class="thm" id="btnRefresh" title="ดึงข้อมูลใหม่" aria-label="ดึงข้อมูลใหม่">↻</button>
   <button class="thm" id="thm">มืด</button>
   <a class="hub" href="https://rattanaphaiboon.github.io/app/">‹ Hub</a>
@@ -255,7 +261,7 @@ svg.chart{display:block;width:100%;height:210px}
   <div id="pShop" class="pane">
     <div class="card" style="margin-top:0">
       <h2><span class="one" id="shopCap"></span></h2>
-      <div class="metric" id="shopSeg"><button class="on" data-k="risk">ลูกค้าประจำยังไม่ซื้อ</button><button data-k="drop">ซื้อแต่ยอดตก</button></div>
+      <div class="metric" id="shopSeg"><button class="on" data-k="risk">ลูกค้าประจำยังไม่ซื้อ</button><button data-k="drop">ซื้อแต่ยอดตก</button><button data-k="offer">ควรเสนอขาย</button></div>
       <div class="wrapx"><table class="tbl"><thead id="shopHead"></thead><tbody id="shopTbl"></tbody></table></div>
       <div class="sub" id="shopMore" style="margin-top:8px"></div>
     </div>
@@ -379,6 +385,13 @@ const LINE = {
   },
 };
 
+/* ยอดรายร้าน × สินค้า ต่อเดือน → [c, sku, v] (ใช้หาสินค้าที่ควรเสนอขาย) */
+const SKU = {
+  async CG(id) { return (await gq(id, 'CG', "select A,R,sum(AG) where A is not null group by A,R label A 'c', R 'k', sum(AG) 'v'")).filter(r => r[0] && r[1]).map(r => [r[0], r[1], num(r[2])]); },
+  async NL(id) { return (await gq(id, 'NL', "select A,F,sum(H) where A is not null and C is not null group by A,F label A 'c', F 'k', sum(H) 'v'")).filter(r => r[0] && r[1] && r[0] !== 'Customer Code').map(r => [r[0], r[1], num(r[2])]); },
+  async CD(id) { return (await gq(id, 'CD', "select U,K,sum(P) where K is not null and U is not null and Q is not null group by U,K label U 'c', K 'k', sum(P) 'v'")).filter(r => r[0] && r[1] && r[1].includes(':')).map(r => [r[0], r[1].slice(r[1].indexOf(':') + 1), num(r[2])]); },
+};
+
 /* ---------- cache (IndexedDB) ---------- */
 const DB = (() => {
   let p = null;
@@ -386,17 +399,18 @@ const DB = (() => {
   const tx = async (mode, fn) => { const db = await open(); return new Promise((ok, no) => { const t = db.transaction('m', mode); const q = fn(t.objectStore('m')); t.oncomplete = () => ok(q && q.result); t.onerror = () => no(t.error); }); };
   return { get: k => tx('readonly', s => s.get(k)).catch(() => null), set: (k, v) => tx('readwrite', s => s.put(v, k)).catch(() => {}) };
 })();
-const SUMD = { CG: {}, NL: {}, CD: {} }, LINED = { CG: {}, NL: {}, CD: {} };
+const SUMD = { CG: {}, NL: {}, CD: {} }, LINED = { CG: {}, NL: {}, CD: {} }, SKUD = { CG: {}, NL: {}, CD: {} };
+const STORE = { S: SUMD, L: LINED, K: SKUD }, LOADER = { S: SUM, L: LINE, K: SKU };
 const BUSY = {};
 async function cached(kind, g, ym, force) {
-  const store = kind === 'S' ? SUMD : LINED, key = `${kind}:${g}:${ym}`;
+  const store = STORE[kind], key = `${kind}:${g}:${ym}`;
   if (!force && Array.isArray(store[g][ym])) return store[g][ym];
   if (BUSY[key]) return BUSY[key];
   return BUSY[key] = (async () => {
     const ttl = ym === LAST ? RPB_CONFIG.ttlCurrent : RPB_CONFIG.ttlClosed;
     if (!force) { const c = await DB.get(key); if (c && Date.now() - c.ts < ttl) return store[g][ym] = c.rows; }
     const m = MS[idx(ym)];
-    try { const rows = await (kind === 'S' ? SUM : LINE)[g](m.id); DB.set(key, { ts: Date.now(), rows }); return store[g][ym] = rows; }
+    try { const rows = await LOADER[kind][g](m.id); DB.set(key, { ts: Date.now(), rows }); return store[g][ym] = rows; }
     catch (e) { store[g][ym] = { err: e.message }; throw e; }
   })().finally(() => { delete BUSY[key]; });
 }
@@ -439,7 +453,7 @@ function route() {
   const g = location.hash.slice(1), inG = !!GR[g];
   $('#menu').hidden = inG; $('#vapp').hidden = !inG; $('#back').hidden = !inG;
   $('#appT').textContent = inG ? `RPB · ${GR[g].name}` : 'Rattana RPB';
-  document.title = (inG ? `RPB · ${GR[g].name}` : 'Rattana RPB') + ' v2.3';
+  document.title = (inG ? `RPB · ${GR[g].name}` : 'Rattana RPB') + ' v2.4';
   if (inG) { if (st.g !== g) { st.g = g; st.ym = LAST; st.q = ''; $('#fq').value = ''; $('#fx').hidden = true; st.pane = 'pAll'; } scrollTo(0, 0); openGroup(); }
   else renderMenu();
 }
@@ -475,8 +489,8 @@ async function openGroup(force) {
   $('#mpick').value = ym;
   const need = [['L', ym], ['S', ym]];
   if (i > 0) need.push(['L', MS[i - 1].ym]);
-  for (let k = 1; k <= RULE.regMonths; k++) if (i - k >= 0) need.push(['S', MS[i - k].ym]);
-  const ready = () => need.every(([k, y]) => Array.isArray((k === 'S' ? SUMD : LINED)[g][y]));
+  for (let k = 1; k <= RULE.regMonths; k++) if (i - k >= 0) { need.push(['S', MS[i - k].ym]); need.push(['K', MS[i - k].ym]); }
+  const ready = () => need.every(([k, y]) => Array.isArray(STORE[k][g][y]));
   if (!ready() || force) {
     LOADING_VIEW = true; go(st.pane); $('#pLoad').classList.add('on');
     let done = 0; $('#loadMsg').textContent = `กำลังดึงข้อมูล${GR[g].name} ${ymL(ym)}… 0 / ${need.length}`;
@@ -546,6 +560,49 @@ function analyze() {
   return { g, ym, pYm, hasDate, D, n, partial, T, P, prevFull, risk, drop, hasBase, reps, top, dropsku, wh, L, PL };
 }
 
+/* ---------- สินค้าที่ควรเสนอขายรายร้าน ---------- */
+const OFFER = {};
+function offers(A) {
+  const key = A.g + '|' + A.ym + '|' + A.L.length; if (OFFER.k === key) return OFFER.v;
+  const i = idx(A.ym), prev = [];
+  for (let k = 1; k <= RULE.regMonths; k++) { const y = i - k >= 0 ? MS[i - k].ym : null; if (!y || !Array.isArray(SKUD[A.g][y])) { OFFER.k = key; return OFFER.v = null; } prev.push(SKUD[A.g][y]); }
+  // ร้าน: ชื่อ + เซลล์ล่าสุด
+  const info = new Map();
+  for (let k = RULE.regMonths; k >= 0; k--) (i - k >= 0 ? sumOf(A.g, MS[i - k].ym) || [] : []).forEach(r => info.set(r.c, r));
+  const hist = new Map(), cur = new Map(), basket = new Map();
+  const put = (m, c, k) => { if (!m.has(c)) m.set(c, new Set()); m.get(c).add(k); };
+  prev.forEach(rows => rows.forEach(([c, k, v]) => { if (v <= 0) return; if (!hist.has(c)) hist.set(c, new Map()); const h = hist.get(c), x = h.get(k) || { n: 0, v: 0 }; x.n++; x.v += v; h.set(k, x); put(basket, c, k); }));
+  A.L.forEach(r => { if (r[5] > 0 && !r[3]) { put(cur, r[0], r[4]); put(basket, r[0], r[4]); } });
+  // ร้านคล้ายกันซื้อ: กฎ "ซื้อ A แล้วมักซื้อ B"
+  const ids = new Map(), names = [], cnt = [], val = [];
+  const id = k => { let x = ids.get(k); if (x == null) { x = names.length; ids.set(k, x); names.push(k); cnt.push(0); val.push(0); } return x; };
+  const bs = []; basket.forEach((set, c) => { const a = [...set].map(id); a.forEach(x => cnt[x]++); bs.push([c, a]); });
+  hist.forEach(h => h.forEach((x, k) => val[id(k)] += x.v));
+  const nShop = bs.length, minSup = Math.max(20, nShop * 0.03);
+  const pop = new Set(cnt.map((n, x) => n >= minSup ? x : -1).filter(x => x >= 0));
+  const N = names.length, pair = new Map();
+  for (const [, a] of bs) for (const x of a) { if (cnt[x] < 20) continue; for (const y of a) if (y !== x && pop.has(y)) { const kk = x * N + y; pair.set(kk, (pair.get(kk) || 0) + 1); } }
+  const out = [];
+  for (const [c, a] of bs) {
+    const x0 = info.get(c); if (!x0) continue;
+    const have = new Set(a), h = hist.get(c) || new Map(), cs = cur.get(c) || new Set();
+    const stop = [...h].filter(([k, x]) => x.n >= 2 && !cs.has(k)).map(([k, x]) => ({ k, v: x.v / RULE.regMonths, n: x.n })).sort((p, q) => q.v - p.v);
+    const cross = [];
+    for (const y of pop) {
+      if (have.has(y)) continue;
+      let best = 0, by = -1;
+      for (const x of a) { if (cnt[x] < 20) continue; const pc = (pair.get(x * N + y) || 0) / cnt[x]; if (pc > best) { best = pc; by = x; } }
+      if (best >= 0.6 && best / (cnt[y] / nShop) >= 1.5) cross.push({ k: names[y], by: names[by], p: best, v: val[y] / cnt[y] / RULE.regMonths });
+    }
+    cross.sort((p, q) => q.p * q.v - p.p * p.v);
+    if (!stop.length && !cross.length) continue;
+    const sv = stop.reduce((t, x) => t + x.v, 0), cv = cross.slice(0, 3).reduce((t, x) => t + x.v * x.p, 0);
+    out.push({ c, n: x0.n, s: x0.s, sn: x0.sn, stop: stop.slice(0, 5), stopN: stop.length, cross: cross.slice(0, 3), sv, cv, score: sv + cv });
+  }
+  out.sort((p, q) => q.score - p.score);
+  OFFER.k = key; return OFFER.v = out;
+}
+
 /* ---------- วาด ---------- */
 function render() {
   if (!st.g || LOADING_VIEW || !Array.isArray(LINED[st.g][st.ym])) return;
@@ -604,6 +661,16 @@ function render() {
     $('#shopHead').innerHTML = '<tr><th></th><th>ร้าน · เซลล์</th><th class="rt">ปกติ/เดือน</th></tr>';
     $('#shopTbl').innerHTML = list.slice(0, LIM).map(shopRow).join('');
     $('#shopMore').textContent = !A.hasBase ? 'ต้องมีข้อมูล 3 เดือนก่อนเดือนที่เลือก' : `ซื้อทุกเดือนใน ${RULE.regMonths} เดือนก่อน แต่${ymL(A.ym)}ยังไม่ซื้อ${list.length > LIM ? ` · แสดง ${LIM} ร้านแรก ใช้ช่องค้นหาเพื่อหาร้านอื่น` : ''}`;
+  } else if (st.shopK === 'offer') {
+    const all = offers(A), hitO = x => hit(x) || [...x.stop, ...x.cross].some(t => t.k.toLowerCase().includes(q));
+    const list = all ? all.filter(hitO) : [];
+    $('#shopCap').textContent = all ? `ควรเสนอขาย · ${fmt(list.length)} ร้าน · โอกาสรวม ${M(list.reduce((a, x) => a + x.score, 0))}/เดือน` : 'ควรเสนอขาย';
+    $('#shopHead').innerHTML = '<tr><th></th><th>ร้าน · สินค้าที่ควรเสนอ</th><th class="rt">โอกาส/เดือน</th></tr>';
+    $('#shopTbl').innerHTML = list.slice(0, LIM).map((x, i) => `<tr><td class="rk">${i + 1}</td><td><div class="one" style="font-weight:600">${esc(x.n)}</div><div class="sub">${esc(x.c)} · ${esc(nm(x.sn))}</div>
+      <div class="offs">${x.stop.map(t => `<div class="off"><span class="tag no">หยุดซื้อ</span><span>${esc(t.k)}</span><b class="num">${M(t.v)}/ด.</b></div>`).join('')}${x.stopN > x.stop.length ? `<div class="sub">หยุดซื้ออีก ${x.stopN - x.stop.length} รายการ</div>` : ''}
+      ${x.cross.map(t => `<div class="off"><span class="tag in">ร้านคล้ายกันซื้อ</span><span>${esc(t.k)}<span class="sub"> · ร้านที่ซื้อ ${esc(t.by)} ${(t.p * 100).toFixed(0)}% ซื้อตัวนี้ด้วย</span></span><b class="num">${M(t.v)}/ด.</b></div>`).join('')}</div></td>
+      <td class="rt num">${M(x.score)}</td></tr>`).join('') || '<tr><td colspan="3" class="sub">ไม่พบ</td></tr>';
+    $('#shopMore').textContent = !all ? 'ต้องมีข้อมูล 3 เดือนก่อนเดือนที่เลือก' : `หยุดซื้อ = สินค้าที่ร้านซื้ออย่างน้อย 2 ใน ${RULE.regMonths} เดือนก่อน แต่${ymL(A.ym)}ยังไม่ซื้อ (มูลค่า = เฉลี่ยต่อเดือนของร้านนั้น) · ร้านคล้ายกันซื้อ = ร้านที่ซื้อสินค้าเดียวกับร้านนี้ 60% ขึ้นไปซื้อตัวนี้ด้วย แต่ร้านนี้ยังไม่เคยซื้อใน 4 เดือน (มูลค่า = ยอดเฉลี่ยต่อร้านที่ซื้อ)${list.length > LIM ? ` · แสดง ${LIM} ร้านแรก ค้นชื่อร้าน เซลล์ หรือสินค้าได้` : ''}`;
   } else {
     const list = A.drop.filter(hit);
     $('#shopCap').textContent = `ซื้อแต่ยอดตก · ${fmt(list.length)} ร้าน`;
