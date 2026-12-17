@@ -1,4 +1,4 @@
-/* Rattana CI v1.10.2 — behaviour helpers (no dependencies). window.RattanaUI */
+/* Rattana CI v1.11.0 — behaviour helpers (no dependencies). window.RattanaUI */
 (function () {
   'use strict';
   var doc = document, root = doc.documentElement, win = window;
@@ -153,7 +153,7 @@
     return isNaN(d.getTime()) ? null : d;
   }
   var UI = {
-    version: '1.10.2',
+    version: '1.11.0',
     icons: ICON,
     platform: platform,
 
@@ -1032,6 +1032,8 @@
         n.addEventListener('pointerleave', function () { n.classList.remove('is-tilting'); n.style.setProperty('--rt-rx', '0deg'); n.style.setProperty('--rt-ry', '0deg'); });
       });
       q('[data-rt-skeleton]').forEach(autoSkeleton);
+      q('[data-rt-wh]').forEach(initWh);
+      q('nav, .rt-topbar, .rt-sidebar, [role="navigation"]').forEach(function (nv) { if (nv.querySelector(':scope > a.rt-navlink[href^="#"]')) setupNav(nv); });
       q('[data-rt-date]').forEach(function (n) { if (!n.textContent.trim()) n.textContent = UI.formatDate(new Date(), n.getAttribute('data-rt-date') || 'long'); });
     }
   };
@@ -1249,7 +1251,7 @@
     b.innerHTML = ''; b.classList.add('rt-user-chip'); if (b.tagName === 'BUTTON' && !b.type) b.type = 'button';
     if (!u) { b.hidden = true; return; }
     b.hidden = false; b.appendChild(avatarNode(u, 34));
-    if (!b.hasAttribute('data-rt-user-compact')) { var t = el('span', 'rt-user-chip-text'); t.appendChild(el('b', null, u.nickname || u.name || u.email)); t.appendChild(el('small', null, [u.w, u.empId].filter(Boolean).join(' · '))); b.appendChild(t); }
+    if (!b.hasAttribute('data-rt-user-compact')) { var t = el('span', 'rt-user-chip-text'); t.appendChild(el('b', null, u.nickname || u.name || u.email)); var sm = el('small'); if (u.w) { sm.appendChild(UI.warehouse.tag(u.w, { size: 'sm' })); } if (u.empId) sm.appendChild(doc.createTextNode((u.w ? ' ' : '') + u.empId)); t.appendChild(sm); b.appendChild(t); }
     b.setAttribute('aria-label', (UI.getLang() === 'en' ? 'Account: ' : 'บัญชีผู้ใช้: ') + u.displayName);
     if (!b._rtUser) { b._rtUser = 1; b.addEventListener('click', function () { UI.user.menu(b); }); }
   }
@@ -1471,7 +1473,7 @@
       var t = el('div', 'rt-user-card-text'); t.appendChild(el('b', null, u.displayName));
       t.appendChild(el('span', null, u.email));
       var chips = el('div', 'rt-user-card-chips');
-      [[en ? 'ID' : 'รหัส', u.empId], ['W', u.w], [en ? 'Ships from' : 'คลังส่ง', u.shipW], ['Role', u.role == null ? '' : u.role + (ROLE_HINT[u.role] && !en ? ' · ' + ROLE_HINT[u.role] : '')], [en ? 'Dept' : 'แผนก', u.department]].forEach(function (c) { if (c[1] !== '' && c[1] != null) { var s = el('span', 'rt-badge rt-badge-neutral'); s.textContent = c[0] + ' ' + c[1]; chips.appendChild(s); } });
+      [[en ? 'ID' : 'รหัส', u.empId], ['W', u.w], [en ? 'Ships from' : 'คลังส่ง', u.shipW], ['Role', u.role == null ? '' : u.role + (ROLE_HINT[u.role] && !en ? ' · ' + ROLE_HINT[u.role] : '')], [en ? 'Dept' : 'แผนก', u.department]].forEach(function (c, i) { if (c[1] === '' || c[1] == null) return; if (i === 1 || i === 2) { chips.appendChild(UI.warehouse.tag(c[1], { label: i === 2 ? c[0] : '' })); return; } var s = el('span', 'rt-badge rt-badge-neutral'); s.textContent = c[0] + ' ' + c[1]; chips.appendChild(s); });
       t.appendChild(chips); box.appendChild(t);
       return UI.popup({ title: en ? 'Account' : 'บัญชีผู้ใช้', content: box, size: 'sm',
         actions: [{ label: en ? 'Close' : 'ปิด', variant: 'glass', value: null }, { label: en ? 'Sign out' : 'ออกจากระบบ', variant: 'reject', value: 'out' }] })
@@ -1621,6 +1623,83 @@
     win.addEventListener('resize', function () { if (!ticking) { ticking = true; requestAnimationFrame(update); } schedulePlace(120); });
     b.addEventListener('click', function () { b.classList.remove('is-flying'); void b.offsetWidth; b.classList.add('is-flying'); UI.haptic('light'); UI.scrollTop(); });
     update();
+  }
+
+  /* ---------- v1.11: in-page navigation follows the click and the scroll (sliding gold underline) ---------- */
+  function setupNav(nav) {
+    if (nav._rtNav) return; nav._rtNav = 1;
+    var links = [].slice.call(nav.querySelectorAll('a.rt-navlink[href^="#"]')).filter(function (a) { return a.getAttribute('href').length > 1; });
+    if (links.length < 2) return;
+    var targets = links.map(function (a) { try { return doc.querySelector(a.getAttribute('href')); } catch (e) { return null; } });
+    if (getComputedStyle(nav).position === 'static') nav.style.position = 'relative';
+    var ink = el('span', 'rt-nav-ink'); ink.setAttribute('aria-hidden', 'true'); nav.appendChild(ink); nav.classList.add('rt-has-ink');
+    var cur = links.filter(function (a) { return a.getAttribute('aria-current') === 'page'; })[0] || null, lock = 0;
+    function paint(a, instant) {
+      if (!a || !a.offsetParent) { ink.style.opacity = '0'; return; }
+      if (instant) ink.style.transition = 'none';
+      var pad = 12, x = a.offsetLeft + pad, y = a.offsetTop + a.offsetHeight - 5, w = Math.max(8, a.offsetWidth - pad * 2);
+      ink.style.width = w + 'px'; ink.style.transform = 'translate(' + x + 'px,' + y + 'px)'; ink.style.opacity = '1';
+      if (instant) { void ink.offsetWidth; ink.style.transition = ''; }
+      /* a nav that scrolls sideways keeps the current item in view */
+      if (nav.scrollWidth > nav.clientWidth + 4) { var l = a.offsetLeft - nav.scrollLeft; if (l < 0 || l + a.offsetWidth > nav.clientWidth) nav.scrollTo({ left: a.offsetLeft - nav.clientWidth / 2 + a.offsetWidth / 2, behavior: 'smooth' }); }
+    }
+    function set(a, instant) {
+      if (!a || a === cur) { if (instant) paint(cur, true); return; }
+      links.forEach(function (x) { if (x === a) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
+      cur = a; paint(a, instant);
+    }
+    links.forEach(function (a) { a.addEventListener('click', function () { set(a); lock = Date.now() + 1200; }); });
+    /* scroll spy: the last section whose top has passed the upper third of the screen */
+    var spyT = 0;
+    function spy() {
+      spyT = 0; if (Date.now() < lock) return;
+      var line = win.innerHeight * 0.34, pick = null;
+      targets.forEach(function (t, i) { if (t && t.getBoundingClientRect().top <= line) pick = links[i]; });
+      if (!pick && (win.scrollY || root.scrollTop) < 40) pick = links[0];
+      if ((win.innerHeight + (win.scrollY || root.scrollTop)) >= root.scrollHeight - 4) { for (var i = targets.length - 1; i >= 0; i--) if (targets[i] && links[i].offsetParent) { pick = links[i]; break; } }
+      if (pick && pick.offsetParent) set(pick);
+    }
+    if (targets.some(Boolean)) win.addEventListener('scroll', function () { if (!spyT) spyT = setTimeout(spy, 90); }, { passive: true });
+    var re = function () { paint(cur, true); };
+    win.addEventListener('resize', re); root.addEventListener('rt:lang', function () { setTimeout(re, 30); });
+    if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(re);
+    if (location.hash) { var h = links.filter(function (a) { return a.getAttribute('href') === location.hash; })[0]; if (h) set(h, true); }
+    paint(cur, true); setTimeout(spy, 300);
+  }
+
+  /* ---------- v1.11: warehouse colours (สีประจำคลัง) ---------- */
+  var WH = { W1: ['#FACC15', '#3A2A00'], W2: ['#38BDF8', '#062A40'], W3: ['#DC2626', '#FFFFFF'], W4: ['#15803D', '#FFFFFF'], C4: ['#A3E635', '#1A2E05'] };
+  var whStyle = null;
+  function whCode(v) {
+    if (v == null) return '';
+    var s = String(v).trim().toUpperCase(), m = s.match(/(?:^|[^A-Z0-9])([A-Z])\s*-?\s*(\d{1,2})(?![0-9])/) || s.match(/^([A-Z])(\d{1,2})/);
+    return m ? m[1] + m[2] : s;
+  }
+  UI.warehouse = {
+    /* 'w2', 'W-2', 'คลัง W2 (ส่งของ)' → 'W2' */
+    code: whCode,
+    list: function () { return Object.keys(WH); },
+    color: function (v) { var c = whCode(v), d = WH[c]; return { code: c, color: d ? d[0] : '#64748B', on: d ? d[1] : '#FFFFFF', known: !!d }; },
+    /* RattanaUI.warehouse.tag('W2', { solid: true, size: 'sm' | 'lg', label: 'ส่งจาก' }) → <span class="rt-wh"> */
+    tag: function (v, o) {
+      o = o || {}; var c = whCode(v), t = el('span', 'rt-wh' + (o.solid ? ' rt-wh-solid' : '') + (o.size ? ' rt-wh-' + o.size : ''));
+      t.setAttribute('data-wh', c); if (o.label) { t.appendChild(el('small', null, o.label)); t.appendChild(doc.createTextNode(' ')); } t.appendChild(doc.createTextNode(c));
+      t.title = (UI.getLang() === 'en' ? 'Warehouse ' : 'คลัง ') + c; return t;
+    },
+    /* add a warehouse later: RattanaUI.warehouse.define('W5', '#8B5CF6') */
+    define: function (code, color, on) {
+      code = whCode(code); if (!code || !color) return;
+      if (!on) { var h = color.replace('#', ''), n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16), lum = (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255; on = lum > 0.62 ? '#0B1220' : '#FFFFFF'; }
+      WH[code] = [color, on];
+      if (!whStyle) { whStyle = el('style'); whStyle.id = 'rt-wh-extra'; doc.head.appendChild(whStyle); }
+      whStyle.textContent += '[data-wh="' + code + '" i]{--wh:' + color + ';--wh-on:' + on + '}\n';
+    }
+  };
+  /* <span data-rt-wh="w2"></span> → a W2 tag · on anything else data-rt-wh just sets the colour (data-wh) */
+  function initWh(n) {
+    if (n._rtWh === n.getAttribute('data-rt-wh')) return; n._rtWh = n.getAttribute('data-rt-wh');
+    var c = whCode(n._rtWh); if (!c) return; n.setAttribute('data-wh', c);
+    if (!n.children.length && !n.textContent.trim()) { n.classList.add('rt-wh'); n.textContent = c; if (!n.title) n.title = (UI.getLang() === 'en' ? 'Warehouse ' : 'คลัง ') + c; }
   }
 
   /* ---------- v1.10: loading skeletons · empty / error states · offline ---------- */
