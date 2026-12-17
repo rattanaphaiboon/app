@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>ทดลองรัตนล็อกดีล v4.35</title>
+<title>ทดลองรัตนล็อกดีล v4.36</title>
 <link rel="icon" type="image/png" href="roo-logo.png">
 <link rel="apple-touch-icon" href="roo-logo.png">
 <meta name="apple-mobile-web-app-title" content="Rattana Order">
@@ -694,7 +694,7 @@ body.head-mode .bn-badge{display:none!important}
 <header>
   <div class="brand">
     <div class="logo-box"><img class="logo-img" id="logoImg" alt=""><span class="logo-ring" id="logoRing"></span></div>
-    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v4.35</i></div>
+    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v4.36</i></div>
   </div>
   <div class="h-spacer"></div>
   <button class="icon-btn" id="btnRefresh" title="รีเฟรช" onclick="refreshData()">↻</button>
@@ -1880,10 +1880,17 @@ function buildPromoIndex(){
   PROMOS.forEach(p=>{
     const method=clean(p['วิธีวัด']); const field=PROMO_FIELD[method]; if(!field) return;
     if(!promoActive(p)) return;
-    const key=clean(p['ชื่อ']).toLowerCase(); if(!key) return;
+    const keys=promoNameKeys(p['ชื่อ']); if(!keys.length) return;
     if(!promoIndex[field]) promoIndex[field]=new Map();
-    const m=promoIndex[field]; if(!m.has(key)) m.set(key,[]); m.get(key).push(p);
+    const m=promoIndex[field]; keys.forEach(key=>{ if(!m.has(key)) m.set(key,[]); m.get(key).push(p); });
   });
+}
+/* v4.36 (= ROO v5.82): ชื่อ คั่น "/" = ตัวไหนก็เข้าโปร · เก็บทั้งก้อนไว้ด้วย */
+function promoNameKeys(s){
+  const whole=clean(s).toLowerCase(); if(!whole) return [];
+  const out=[whole];
+  if(whole.indexOf('/')>=0) whole.split('/').forEach(x=>{ x=x.trim(); if(x && out.indexOf(x)<0) out.push(x); });
+  return out;
 }
 /* ═══════════════════════════════════════════════════════════════════════════════
    🎛️ UI TWEAK (v4.05) — แอดมินลากสลับลำดับ/เปิดปิดบล็อก + ปรับการ์ด "บันทึกเอง ปรับให้ทันที"
@@ -2127,7 +2134,7 @@ function buildDealIndex(){
     if(isPremiumOnly(p)) return;                                                               // v4.03: ของแถม ไม่เอามาทำดีล
     for(const x of rows){
       const pr=x.pr, field=PROMO_FIELD[clean(pr['วิธีวัด'])]; if(!field) continue;
-      if(clean(p[field]).toLowerCase()!==clean(pr['ชื่อ']).toLowerCase()) continue;
+      if(promoNameKeys(pr['ชื่อ']).indexOf(clean(p[field]).toLowerCase())<0) continue;
       const unit=(clean(pr['รูปแบบขาย']).toUpperCase()==='PA')?'PA':'CS';
       const step=clean(pr['ลดราคา']).toUpperCase();
       const dealP=numOr0(p['PRICE '+step+' '+unit]), fullP=numOr0(p['PRICE S03 '+unit]);
@@ -2227,20 +2234,25 @@ function computeGifts(srcItems){
       const barcode=clean(promo['Barcode สินค้าแถมEA']||promo['Barcode สินค้าแถม']);
       const giftEach=numOr0(promo['จำนวนแถมEA']||promo['จำนวนแถม']), threshold=numOr0(promo['จำนวน']);
       if(!barcode || giftEach<=0 || threshold<=0) return;
-      const gkey=(clean(promo['ชื่อ'])||barcode)+'|'+unit;
-      let g=groups.get(gkey); if(!g){ g={qty:0,items:[],tiers:new Map()}; groups.set(gkey,g); }
+      const stack=promoStacks(promo);   /* v4.36 (= ROO v5.82): แถมร่วม = ใช่ → กลุ่มของตัวเอง บวกเพิ่มเสมอ */
+      const gkey=(stack?'STACK|'+clean(promo['ชื่อโปร'])+'|'+barcode+'|':'')+(clean(promo['ชื่อ'])||barcode)+'|'+unit;
+      let g=groups.get(gkey); if(!g){ g={qty:0,items:[],tiers:new Map(),stack,unit,eaPer:Math.max(1,numOr0(p['QTY '+unit])||1),row:1e9}; groups.set(gkey,g); }
+      const _ri=PROMOS.indexOf(promo); if(_ri>=0 && _ri<g.row) g.row=_ri;
       if(!counted.has(gkey)){ g.qty+=it.qty; g.items.push({key:it.key,name:it.name}); counted.add(gkey); }
       const tk=threshold+'|'+barcode;
       if(!g.tiers.has(tk)) g.tiers.set(tk,{barcode,giftEach,threshold,giftName:clean(promo['แถมสินค้า'])});
     });
   });
   const gifts={};
+  const hit=[];
   groups.forEach(g=>{
     const tiers=[...g.tiers.values()];
     const reached=tiers.filter(t=>g.qty>=t.threshold);
     if(!reached.length) return;
-    // เอาเฉพาะ "ขั้นสูงสุด" ที่จำนวนรวมถึง (ไม่เอาขั้นล่างมารวม)
-    const maxTh=Math.max.apply(null,reached.map(t=>t.threshold));
+    g._reached=reached; g._maxTh=Math.max.apply(null,reached.map(t=>t.threshold)); hit.push(g);
+  });
+  promoPickOne(hit).forEach(g=>{
+    const reached=g._reached, maxTh=g._maxTh;
     const rep=g.items[g.items.length-1]||{key:'',name:''};   // ผูกของแถมไว้ใต้สินค้า "ตัวสุดท้ายที่หยิบเข้าตะกร้า" ของกลุ่ม → โชว์ล่างสุด
     reached.filter(t=>t.threshold===maxTh).forEach(t=>{
       const mult=Math.floor(g.qty/t.threshold);
@@ -2254,6 +2266,22 @@ function computeGifts(srcItems){
     });
   });
   return Object.values(gifts);
+}
+/* v4.36 (= ROO v5.82): โปรที่ถึงเกณฑ์ + ไม่ใช่แถมร่วม + สินค้าตัวเดียวกัน = ได้โปรเดียว (เกณฑ์ใหญ่สุดเทียบเป็นชิ้น · เท่ากัน = แถวบนสุด) */
+function promoStacks(pr){ return /^(ใช่|yes|y|true|✓|✔)$/i.test(clean(pr&&pr['แถมร่วม'])); }
+function promoPickOne(hit){
+  const comp=hit.filter(g=>!g.stack);
+  if(comp.length<2) return hit;
+  const par=comp.map((_,i)=>i), f=i=>par[i]===i?i:(par[i]=f(par[i]));
+  const ks=comp.map(g=>new Set(g.items.map(x=>x.key)));
+  for(let i=0;i<comp.length;i++) for(let j=i+1;j<comp.length;j++){ if([...ks[i]].some(k=>ks[j].has(k))) par[f(j)]=f(i); }
+  const grp=new Map(); comp.forEach((g,i)=>{ const r=f(i); if(!grp.has(r)) grp.set(r,[]); grp.get(r).push(g); });
+  const drop=new Set();
+  grp.forEach(arr=>{ if(arr.length<2) return;
+    const size=g=>g._maxTh*g.eaPer;
+    const keep=arr.slice().sort((x,y)=>(size(y)-size(x))||(x.row-y.row))[0];
+    arr.forEach(g=>{ if(g!==keep) drop.add(g); }); });
+  return hit.filter(g=>!drop.has(g));
 }
 /* หาโปรที่ "ใกล้ได้ของแถม" — ซื้อถึง ≥80% ของขั้น (ขาดอีกไม่เกิน 20% แต่อย่างน้อย 1 หน่วย) แต่ยังไม่ถึง (v3.21)
    ใช้เตือนตอนกดสั่งซื้อ ว่าซื้ออีกนิดเดียวก็ได้แถม (กันลูกค้าพลาดโปร) */
