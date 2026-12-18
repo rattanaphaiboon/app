@@ -1,5 +1,5 @@
 /**
- * Rattana Link Stats v1.1 — Apps Script
+ * Rattana Link Stats v1.2 — Apps Script
  * เก็บการกดลิงก์จาก go.html ลงชีท "Clicks" และส่งข้อมูลให้หน้า rattana-link-stats.html
  *
  * วิธีติดตั้ง
@@ -122,9 +122,50 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   const key = adminKey_();
   if (!key || p.key !== key) return json_({ ok: false, error: 'key' });
+  if (p.action === 'items') return json_(orderItems_(p.order));
   const days = Math.min(Math.max(Number(p.days) || 365, 1), 3650);
   const since = new Date(Date.now() - days * 86400000);
   return json_({ ok: true, rows: read_(sheet_(), 14, since), events: read_(events_(), EVENT_HEADERS.length, since) });
+}
+
+// v1.2: รายการสินค้าของออเดอร์ที่มาจากลิงก์ — อ่านอย่างเดียวจากชีท ROO (เปิดดูได้เฉพาะเลขที่มีในแท็บ Events)
+const ROO_SHEET_ID = '18RSfuDdCadccWS_3v_Ggi70_X8FGEIVGrGUedkQLYUw';
+const ROO_TABS = ['order', 'order ร้านส่ง'];
+function orderItems_(order) {
+  const id = String(order || '').trim();
+  if (!id) return { ok: false, error: 'order' };
+  const ev = events_(), n = ev.getLastRow();
+  const known = n > 1 && ev.getRange(2, EVENT_HEADERS.indexOf('เลขออเดอร์') + 1, n - 1, 1).getValues().some(r => String(r[0]).trim() === id);
+  if (!known) return { ok: false, error: 'order' };
+  let ss;
+  try { ss = SpreadsheetApp.openById(ROO_SHEET_ID); } catch (e) { return { ok: false, error: 'access' }; }
+  const items = [];
+  let skipped = 0;
+  for (const tab of ROO_TABS) {
+    const sh = ss.getSheetByName(tab);
+    if (!sh || sh.getLastRow() < 2) continue;
+    const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+    const col = {};
+    for (const h of ['orderId', 'ชื่อสินค้า', 'จำนวน', 'หน่วย', 'ยอดเงินรวม', 'รูปแบบ', 'สถานะอนุมัติ', 'ยกเลิก']) {
+      col[h] = head.indexOf(h);
+      if (col[h] < 0) return { ok: false, error: 'layout', message: tab + ': ' + h };
+    }
+    const ids = sh.getRange(2, col.orderId + 1, sh.getLastRow() - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]).trim() !== id) continue;
+      let j = i;
+      while (j + 1 < ids.length && String(ids[j + 1][0]).trim() === id) j++;
+      sh.getRange(i + 2, 1, j - i + 1, head.length).getValues().forEach(r => {
+        const status = String(r[col['สถานะอนุมัติ']]).trim();
+        if (status === 'ไม่อนุมัติ') { skipped++; return; }   // ของที่ลูกค้าไม่ได้ติ๊กสั่ง หรือไม่ผ่านอนุมัติ
+        items.push({ name: String(r[col['ชื่อสินค้า']]), qty: Number(r[col['จำนวน']]) || 0, unit: String(r[col['หน่วย']]),
+          total: Number(r[col['ยอดเงินรวม']]) || 0, type: String(r[col['รูปแบบ']]).trim(), status: status,
+          cancelled: String(r[col['ยกเลิก']]).trim() !== '' });
+      });
+      i = j;
+    }
+  }
+  return { ok: true, items: items, skipped: skipped };
 }
 
 function read_(sh, cols, since) {
