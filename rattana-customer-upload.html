@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="app-version" content="1.10">
+<meta name="app-version" content="1.11">
 <meta name="theme-color" content="#F2F2F7">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Rattana ข้อมูลร้านค้า</title>
@@ -148,6 +148,8 @@
   .tag.g{background:#dcfce7;color:#15803d}.tag.o{background:#ffedd5;color:#c2410c}.tag.r{background:#fee2e2;color:#b91c1c}
   .lrow{align-items:flex-start}
   [hidden]{display:none!important}
+.lsync{margin:0 0 10px;padding:9px 13px;border-radius:12px;background:rgba(29,111,224,.1);color:#1557b5;font-size:13px;font-weight:600}
+.lsync[hidden]{display:none}
 </style>
 </head>
 <body data-rt-login="Rattana ข้อมูลร้านค้า" data-rt-login-role="3">
@@ -165,6 +167,7 @@
     <div class="lseg2" id="lmode"><button data-m="noloc" class="on">ยังไม่มีพิกัด</button><button data-m="dm">ขนส่งเก็บมา (D-Man)</button></div>
     <label class="lsearch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="lq" type="search" placeholder="ค้นชื่อร้าน รหัส หรือตำบล"></label>
     <div class="lcount" id="lcount"></div>
+    <div class="lsync" id="lsync" hidden></div>
     <div class="llist" id="llist"><div class="lempty">เลือกบริษัท</div></div>
 
 <main id="upView" hidden>
@@ -247,12 +250,12 @@ function toast(msg, ok) {
   clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', 4000);
 }
 const API = 'https://script.google.com/macros/s/AKfycbzGFYcAl3J6hvE3ibRFOfKJsvfPNJuj-iNV7d7N5J_jL2Xpn72LEl54R4JM2KAmozOdBg/exec';
-const APP_VER = '1.10';
+const APP_VER = '1.11';
 const ACT = { getInfo: 'info', previewUpload: 'preview', saveUpload: 'save' };
 async function api(body) {
   const res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ email: S.user && S.user.email }, body)) });
   if (!res.ok) throw new Error('หลังบ้านตอบกลับผิดพลาด (' + res.status + ')');
-  const j = await res.json(); if (!j.ok) throw new Error(j.error || 'หลังบ้านทำงานไม่สำเร็จ'); return j.data;
+  const j = await res.json(); if (!j.ok) { const er = new Error(j.error || 'หลังบ้านทำงานไม่สำเร็จ'); er.srv = true; throw er; } return j.data;
 }
 async function call(fn, co, grid) {
   const res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -274,7 +277,7 @@ function start() { call('getInfo').then(info => {
   });
 }).catch(e => toast(e.message || e, false)); }
 function waitUser() {
-  if (window.RattanaUI && RattanaUI.user) { RattanaUI.user.config({ defaultRole: 3 }); RattanaUI.user.ready.then(u => { S.user = u; start(); locLoad(guessCo(u)); }); }
+  if (window.RattanaUI && RattanaUI.user) { RattanaUI.user.config({ defaultRole: 3 }); RattanaUI.user.ready.then(u => { S.user = u; start(); locLoad(guessCo(u)); qRun(); }); }
   else setTimeout(waitUser, 100);
 }
 waitUser();
@@ -438,7 +441,7 @@ function dialog(title, bodyHtml, okTxt) {
 }
 async function locLoad(co) {
   co = co || L.co || 'cg';
-  L.co = co; L.done = {}; L.list = [];
+  L.co = co; L.list = []; qOverlay();
   const mode = L.mode;
   $('locH').textContent = (mode === 'dm' ? 'ขนส่งเก็บพิกัดมา รอเซลล์ยืนยัน · ' : 'ร้านที่ยังไม่มีพิกัด · ') + CONAME[co];
   document.querySelectorAll('#lseg button').forEach(b => b.classList.toggle('on', b.dataset.co === co));
@@ -478,24 +481,63 @@ function locRender() {
   const sorted = L.mode === 'noloc' ? rows.slice().sort((a, b) => ((b.cands || []).length > 0) - ((a.cands || []).length > 0)) : rows;
   $('llist').innerHTML = sorted.slice(0, 300).map(L.mode === 'dm' ? rowDm : rowNoLoc).join('') + (rows.length > 300 ? '<div class="lempty">แสดง 300 ร้านแรก พิมพ์ค้นหาเพื่อหาร้านอื่น</div>' : '');
 }
-async function confirmItem(r, item, ok, label) {
-  busy(true, 'กำลังบันทึก…');
-  try { await api({ action: 'confirmloc', co: L.co, item, ok }); L.done[r.code] = label; locRender(); toast('บันทึกแล้ว: ' + (r.name || r.code), true); }
-  catch (e) { toast(e.message || e, false); }
-  finally { busy(false); }
+// ---------- คิวบันทึก: กดแล้วไปต่อได้ทันที ส่งเข้าชีทเบื้องหลังทีละรายการ ----------
+// เก็บในเครื่องจนหลังบ้านตอบว่าบันทึกแล้ว · ปิดแอปหรือเน็ตหลุด = ส่งต่อเองเมื่อเปิดใหม่
+const Q = { on: false, t: 0, okd: {}, mem: [] };
+const qKey = () => 'cuQ_' + ((S.user && S.user.email) || '');
+const qGet = () => { try { return JSON.parse(localStorage.getItem(qKey()) || '[]'); } catch (e) { return Q.mem; } };
+const qSet = a => { Q.mem = a; try { localStorage.setItem(qKey(), JSON.stringify(a)); } catch (e) {} };
+const qId = (m, co, code) => m + '|' + co + '|' + code;
+function qOverlay() {
+  L.done = {};
+  const pre = qId(L.mode, L.co, '');
+  Object.keys(Q.okd).forEach(k => { if (k.startsWith(pre)) L.done[k.slice(pre.length)] = Q.okd[k]; });
+  qGet().forEach(x => { if (x.mode === L.mode && x.co === L.co) L.done[x.code] = 'กำลังบันทึก…'; });
 }
+function qAdd(r, body, label) {
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  qSet(qGet().concat({ id, mode: L.mode, co: L.co, code: r.code, name: r.name || r.code, label, body: Object.assign({ co: L.co, id }, body) }));
+  qOverlay(); locRender(); qRun();
+}
+function qShow() {
+  const n = qGet().length;
+  $('lsync').hidden = !n;
+  $('lsync').textContent = n ? (Q.wait ? 'รอส่งเข้าชีท ' + fmt(n) + ' ร้าน · เน็ตมีปัญหา จะส่งให้เองอีกครั้ง' : 'กำลังบันทึกลงชีท ' + fmt(n) + ' ร้าน ทำร้านต่อไปได้เลย') : '';
+}
+function qDropCached(x) {
+  const ck = 'cuLoc_' + x.mode + '_' + x.co + '_' + ((S.user && S.user.email) || '');
+  try { const c = JSON.parse(localStorage.getItem(ck) || 'null'); if (c && c.list) { c.list = c.list.filter(r => r.code !== x.code); localStorage.setItem(ck, JSON.stringify(c)); } } catch (e) {}
+}
+async function qRun() {
+  clearTimeout(Q.t); qShow();
+  if (Q.on) return;
+  Q.on = true;
+  try {
+    let x;
+    while ((x = qGet()[0])) {
+      let err = null;
+      try { await api(x.body); } catch (e) { err = e; }
+      // ล็อกไม่ว่าง หรือเน็ต/หน้าเว็บ Google ผิดพลาด = ลองใหม่ · หลังบ้านปฏิเสธ = แจ้งและคืนปุ่ม
+      if (err && (!err.srv || /lock|timed? ?out|หมดเวลา/i.test(err.message))) { Q.wait = true; Q.t = setTimeout(qRun, 15000); break; }
+      Q.wait = false;
+      qSet(qGet().filter(y => y.id !== x.id));
+      if (err) toast('บันทึก ' + x.name + ' ไม่ได้: ' + err.message, false);
+      else { Q.okd[qId(x.mode, x.co, x.code)] = x.label; qDropCached(x); }
+      qOverlay();
+      if (x.mode === L.mode && x.co === L.co) locRender();
+      qShow();
+    }
+  } finally { Q.on = false; qShow(); }
+}
+window.addEventListener('online', () => qRun());
+function confirmItem(r, item, ok, label) { qAdd(r, { action: 'confirmloc', item, ok }, label); }
 function parseLL(t) {
   t = String(t || '').trim();
   const pats = [/@(-?\d+\.\d+),\s*(-?\d+\.\d+)/, /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/, /[?&](?:q|query|ll|destination)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/i, /^(-?\d+\.\d+)\s*[, ]\s*(-?\d+\.\d+)$/];
   for (const p of pats) { const m = t.match(p); if (m) { const a = +m[1], b = +m[2]; if (a > 5 && a < 21 && b > 97 && b < 106) return [a, b]; } }
   return null;
 }
-async function locSave(r, lat, lng, acc) {
-  busy(true, 'กำลังบันทึกพิกัด…');
-  try { await api({ action: 'setloc', co: L.co, code: r.code, lat, lng, acc }); L.done[r.code] = 1; locRender(); toast('บันทึกพิกัด ' + (r.name || r.code) + ' แล้ว', true); }
-  catch (e) { toast(e.message || e, false); }
-  finally { busy(false); }
-}
+function locSave(r, lat, lng, acc) { qAdd(r, { action: 'setloc', code: r.code, lat, lng, acc }, 'เก็บแล้ว'); }
 function getGPS() {
   return new Promise((res, rej) => {
     if (!navigator.geolocation) return rej(new Error('เครื่องนี้ใช้ GPS ไม่ได้'));
