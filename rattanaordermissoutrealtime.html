@@ -40,7 +40,7 @@
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});   // sw.js ส่วนกลาง (ไม่มี fetch handler)
   })();
   </script>
-  <title>Rattana SalesBase v16.3</title>
+  <title>Rattana SalesBase v16.4</title>
   <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
@@ -1295,7 +1295,7 @@
 <header>
   <div class="header-row1">
     <button id="sidebarToggle" onclick="toggleSidebar()" title="ซ่อน/แสดง Sidebar">☰</button>
-    <div class="logo-text">Rattana <span>SalesBase</span> <span class="ver-badge">v16.3 · 2026-10-06</span></div>
+    <div class="logo-text">Rattana <span>SalesBase</span> <span class="ver-badge">v16.4 · 2026-10-06</span></div>
     <button class="icon-btn" id="btnRefresh" onclick="refreshData()" title="รีเฟรชข้อมูล">↻</button>
     <button class="icon-btn" id="btnDark" onclick="toggleDark()" title="Dark mode">🌙</button>
     <button class="icon-btn" onclick="exportExcel()" title="Export Excel">📥</button>
@@ -2001,16 +2001,32 @@ function remapOldCustCodes(data) {
   return data;
 }
 
-async function fetchCustMaster() {
+// รายชื่อร้าน: แสดงของที่เก็บในเครื่องทันที แล้วอัปเดตเบื้องหลังถ้าเก่ากว่า 5 นาที · เรียกพร้อมกันหลายที่ = ดึงครั้งเดียว · ไม่รอชีต DistrictReco
+let _custP = null, _custTs = 0;
+function fetchCustMaster() {
+  if (_custP) return _custP;
+  if (window._custAllRows && Date.now() - _custTs < TTL) return Promise.resolve();
+  return (_custP = loadCustMaster().finally(() => { _custP = null; }));
+}
+async function loadCustMaster() {
+  const cacheKey = 'rattana_cust_master_v2';   // v2 = ไฟล์ Customer ใหม่
+  fetchDistrictReco();
+  const pull = async () => {
+    const res = await fetch(`https://docs.google.com/spreadsheets/d/${CUST_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('Customer')}`); if (!res.ok) throw new Error(res.status);
+    const d = parseCsv(await res.text()); if (!d.length || !('รหัส บีพลัส' in d[0])) throw new Error('ข้อมูลไม่ถูกต้อง');
+    setCache(cacheKey, d); _custTs = Date.now(); return d;
+  };
   try {
-    const cacheKey = 'rattana_cust_master_v2';   // v2 = ไฟล์ Customer ใหม่
-    const cached = getCached(cacheKey);
-    const rows = cached || await (async () => {
-      const url = `https://docs.google.com/spreadsheets/d/${CUST_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('Customer')}`;
-      const res = await fetch(url); if (!res.ok) throw new Error(res.status);
-      const d = parseCsv(await res.text());
-      setCache(cacheKey, d); return d;
-    })();
+    const c = await getCachedItem(cacheKey, CACHE_KEEP);
+    if (!c) { useCustMaster(await pull()); return; }
+    if (!window._custAllRows) useCustMaster(c.data);
+    if (Date.now() - c.ts < TTL) { _custTs = c.ts; return; }
+    _custTs = Date.now();   // กันดึงซ้ำระหว่างอัปเดตเบื้องหลัง
+    pull().then(d => { if (JSON.stringify(d) === JSON.stringify(window._custAllRows)) return;
+      useCustMaster(d); remapOldCustCodes(allData); buildSaleDD(); mRender(); }).catch(e => { _custTs = 0; console.warn('Customer refresh:', e.message); });
+  } catch (e) { console.warn('Customer master load failed:', e.message); }
+}
+function useCustMaster(rows) {
     window._custAllRows = rows;
     custMasterMap = {};
     custCodeMap = {};
@@ -2055,11 +2071,17 @@ async function fetchCustMaster() {
     });
     // รหัสเดิมที่ชี้ไปยังรหัสที่ถูกรวมอีกชั้น → ชี้ตรงไปที่ร้านหลัก
     Object.keys(custCodeMap).forEach(k => { const m = custCodeMap[k], m2 = custCodeMap[m.code]; if (m2 && m2.code !== k) custCodeMap[k] = m2; else if (m2) delete custCodeMap[k]; });
-  } catch(e) { console.warn('Customer master load failed:', e.message); }
-  // Fetch DistrictReco sheet
+}
+// ชีตแนะนำตามอำเภอ (ใช้หน้า Suggestion / รายละเอียดร้าน) · โหลดแยก ไม่ให้รายชื่อร้านต้องรอ
+let _drP = null;
+function fetchDistrictReco() {
+  if (window._drecoRows || _drP) return _drP || Promise.resolve();
+  return (_drP = loadDistrictReco().finally(() => { _drP = null; }));
+}
+async function loadDistrictReco() {
   try {
     const drKey = 'rattana_district_reco_v1';
-    const drCached = getCached(drKey);
+    const drCached = await getCached(drKey, 86400000);
     const drRows = drCached || await (async () => {
       const url = `https://docs.google.com/spreadsheets/d/${CUST_MASTER_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('DistrictReco')}`;
       const res = await fetch(url); if (!res.ok) throw new Error(res.status);
@@ -2084,13 +2106,14 @@ async function fetchCustMaster() {
         .sort((a, b) => b.sales - a.sales)
         .map(x => x.prod);
     });
+    if (typeof activeTab !== 'undefined' && activeTab === 'suggest') renderSuggestTab(); else if (mScreen === 'store' || mScreen === 'omdet') mRender();
   } catch(e) { console.warn('DistrictReco load failed:', e.message); }
 }
 
 async function fetchBudgetData() {
   try {
     const cacheKey = 'rattana_budget_v2';
-    const cached = getCached(cacheKey);
+    const cached = await getCached(cacheKey);
     const rows = cached || await (async () => {
       const url = `https://docs.google.com/spreadsheets/d/${BUDGET_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('Budget')}`;
       const res = await fetch(url); if (!res.ok) throw new Error(res.status);
@@ -2176,15 +2199,27 @@ function showToast(msg, type = 'info') {
 }
 
 // ── Cache ─────────────────────────────────────────
-const getCached = k => {
-  try {
-    const i = JSON.parse(localStorage.getItem(k));
-    return i && (Date.now() - i.ts) < TTL ? i.data : null;
-  } catch { return null; }
+// ข้อมูลก้อนใหญ่เก็บใน IndexedDB · เดิมเก็บใน localStorage (จุ ~5 ล้านตัวอักษร) ซึ่งเต็ม ทำให้รายชื่อเซลล์/ร้านบันทึกไม่ลง ต้องโหลดใหม่ทุกครั้ง
+const CACHE_KEEP = 3 * 86400000;   // ข้อมูลเก่าเกิน 3 วัน ไม่ใช้แสดงระหว่างรอของใหม่
+let _cacheDb = null;
+const cacheDb = () => _cacheDb || (_cacheDb = new Promise((ok, no) => {
+  const r = indexedDB.open('rattana_om_cache', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('blocked'));
+}));
+// maxAge: ไม่ใส่ = ใช้เฉพาะที่ยังใหม่ (TTL) · คืน null เมื่อไม่มีหรืออ่านไม่ได้
+const getCachedItem = async (k, maxAge = TTL) => {
+  try { const db = await cacheDb();
+    const i = await new Promise((ok, no) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    return i && (Date.now() - i.ts) < maxAge ? i : null;
+  } catch (e) { return null; }
 };
-const setCache = (k, d) => {
-  try { localStorage.setItem(k, JSON.stringify({ ts: Date.now(), data: d })); } catch {}
+const getCached = async (k, maxAge) => { const i = await getCachedItem(k, maxAge); return i ? i.data : null; };
+const setCache = async (k, d) => {
+  try { const db = await cacheDb(); db.transaction('kv', 'readwrite').objectStore('kv').put({ ts: Date.now(), data: d }, k); } catch (e) { console.warn('cache', e); }
 };
+// คืนที่ให้ localStorage: ลบแคชก้อนใหญ่แบบเดิมของแอพนี้ (ดึงใหม่ได้จากชีต)
+try { Object.keys(localStorage).filter(k => /^rattana_om_v1_|^rattana_cust_master_v\d|^rattana_district_reco_v1$|^rattana_budget_v2$|^om_vis2?_/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) {}
 
 // ── RFC-4180 CSV parser ───────────────────────────
 function parseCsv(text) {
@@ -2504,7 +2539,8 @@ async function loadSheet(sheetName) {
       buildStoreTypeDD();
       buildFilters(); applyFilters();
     });
-    const cached = normNums(getCached(cacheKey));
+    const cached = normNums(await getCached(cacheKey, CACHE_KEEP));
+    if (currentSheet !== sheetName) return;   // เปลี่ยนพนักงานไปแล้วระหว่างรอ
     let liveStarted = false;
     if (cached) {
       allData = cached;
@@ -2513,25 +2549,27 @@ async function loadSheet(sheetName) {
       buildFilters(); applyFilters();
       showToast(`โหลด cache ${allData.length.toLocaleString()} รายการ`, 'info');
       fetchSheet(sheetName).then(d => {
-        setCache(cacheKey, d); allData = d;
+        setCache(cacheKey, d); if (currentSheet !== sheetName) return; allData = d;
         remapOldCustCodes(allData);
         buildFilters(); applyFilters();
       }).catch(() => {});
     } else {
-      allData = await fetchSheet(sheetName);
+      const d = await fetchSheet(sheetName); setCache(cacheKey, d);
+      if (currentSheet !== sheetName) return;
+      allData = d;
       remapOldCustCodes(allData);
-      setCache(cacheKey, allData);
       buildFilters(); applyFilters();
       showToast(`โหลดสำเร็จ ${allData.length.toLocaleString()} รายการ ✓`, 'success');
     }
     if (!liveStarted) loadLiveMonth();
   } catch (e) {
+    if (currentSheet !== sheetName) return;
     showToast('โหลดข้อมูลล้มเหลว: ' + e.message, 'error');
     document.getElementById('mainTblBody').innerHTML =
       `<tr class="empty-row"><td colspan="6">❌ โหลดข้อมูลล้มเหลว: ${e.message}</td></tr>`;
     document.getElementById('infoBar').innerHTML = '❌ ไม่สามารถโหลดข้อมูลได้';
   } finally {
-    hideSpinner(); setLoading(false);
+    if (currentSheet === sheetName) { hideSpinner(); setLoading(false); }
     setTimeout(() => { document.getElementById('loadingBar').style.width = '0'; }, 400);
   }
 }
@@ -3165,7 +3203,7 @@ function switchTab(id, btn) {
 }
 
 // ══ MOBILE APP SCREENS ═══════════════════════════
-const M_VER = 'v16.3 · 2026-10-06';
+const M_VER = 'v16.4 · 2026-10-06';
 
 // ── แจ้งเตือนเวอร์ชันใหม่: โหลดไฟล์ตัวเองจากเซิร์ฟเวอร์ (ไม่ใช้ cache) แล้วเทียบ M_VER ──
 let mNewVer = '';
@@ -4656,7 +4694,7 @@ async function mLoadWH(force) {
     while (next < names.length) {
       const n = names[next++];
       try {
-        const data = normNums(getCached('rattana_om_v1_' + n)) || await fetchSheet(n);
+        const data = normNums(await getCached('rattana_om_v1_' + n)) || await fetchSheet(n);
         remapOldCustCodes(data);
         const mt = {}, cm = {}, sk = {}, cc = {};
         data.forEach(r => {
