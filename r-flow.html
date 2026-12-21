@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>R-Flow — ติดตามงานทีม v6.12</title>
+<title>R-Flow — ติดตามงานทีม v6.13</title>
 <link rel="icon" type="image/png" href="r-flow-icon.png">
 <link rel="manifest" href="r-flow.webmanifest">
 <link rel="apple-touch-icon" href="r-flow-icon.png">
@@ -1837,6 +1837,7 @@ body.dark .rf-taskpick .ck,body.dark .rf-planchips .rf-closedchip.on{color:#1B12
 .rf-logincard{background:var(--surface);border:1px solid var(--border);border-radius:22px;box-shadow:var(--shadow-lg);padding:38px 30px;max-width:360px;width:100%;text-align:center;animation:fadeUp .35s ease-out}
 .rf-loginlogo{width:76px;height:76px;border-radius:22px;background:linear-gradient(135deg,var(--accent),var(--accent-ink));color:#fff;font-size:40px;font-weight:700;display:flex;align-items:center;justify-content:center;margin:0 auto 16px auto}
 .rf-loginerr{background:var(--red-soft);color:var(--red);border-radius:12px;padding:10px 14px;font-size:13.5px;line-height:1.55;margin-top:14px;text-align:left;display:none}
+.rf-loginerr.info{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent;font-weight:600}   /* v6.13 แจ้งเปลี่ยนระบบเข้าสู่ระบบ ไม่ใช่ error */
 .rf-spin{width:22px;height:22px;border:3px solid var(--accent-soft);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;margin:0 auto}
 .rf-hub{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;font-weight:600;text-decoration:none;padding:6px 10px;border-radius:9px}
 .rf-hubtop{box-sizing:border-box;display:flex;align-items:center;gap:7px;min-height:44px;padding:0 14px;   /* v5.6: border-box = สูง 44 เท่าปุ่มอื่นบนหัว (เดิม 46) */border-radius:12px;border:1px solid var(--gold);background:var(--surface);color:var(--gold-ink);font-size:13.5px;font-weight:700;text-decoration:none;flex-shrink:0;white-space:nowrap}
@@ -2799,7 +2800,7 @@ async function api(action, payload, opts){
   if (isWrite) { _pendingWrites++; _writeSeq++; }
   try {
     payload = await tmpSwap(payload);   // v4.85: งานที่เพิ่งสร้างยังถือ id ปลอม — รอ id จริงก่อนส่ง
-    const body = Object.assign({ action: action, email: S.me ? S.me.email : (SESSION.email || '') }, payload || {});
+    const body = Object.assign({ action: action, email: S.me ? S.me.email : (SESSION.email || ''), sig: SESSION.sig || '' }, payload || {});   // v6.13 ลายเซ็นล็อกอิน (หลังบ้านใช้อีเมลจากลายเซ็นเท่านั้น)
     let res;
     // v2.88: fetch พังเอง = เน็ตไม่ถึง (สัญญาณหลุดในคลัง) → ติดธง offline ไว้ให้ผู้เรียกเอาเข้าคิวส่งซ้ำได้
     // ต่างจากหลังบ้านตอบว่าไม่ผ่าน (ไม่มีสิทธิ์/ข้อมูลผิด) ซึ่งส่งซ้ำกี่ครั้งก็ไม่ผ่าน ต้องคืนค่าเดิมทันที
@@ -2827,6 +2828,12 @@ async function api(action, payload, opts){
       throw e3;
     }
     const j = await res.json();
+    if (j.newSig) { SESSION.sig = j.newSig; sessionWrite(); }   // v6.13 ลายเซ็นใกล้หมด หลังบ้านส่งใบใหม่มา
+    if (!j.ok && j.needLogin) {                                  // v6.13 ลายเซ็นหมด/ไม่มี → เข้าใหม่ (เงียบก่อน) · ของที่บันทึกค้างในคิวรอส่งต่อหลังเข้าได้
+      needReauth();
+      const e4 = new Error('ต้องเข้าสู่ระบบใหม่'); e4.needLogin = true; e4.offline = true;
+      throw e4;
+    }
     if (!j.ok) {
       if (j.rejected) rejAdd(action, j.error);   // v4.44: หลังบ้านปฏิเสธ → เก็บไว้ให้คนกดเห็นย้อนหลังได้
       throw new Error(j.error || 'ไม่ทราบสาเหตุ');
@@ -3131,7 +3138,8 @@ window.addEventListener('online', function(){ wqFlush(); });
 /* ── session / auth ── */
 let SESSION = {};
 try { SESSION = JSON.parse(localStorage.getItem('rf_session') || '{}'); } catch(e){}
-function saveSession(){ try { localStorage.setItem('rf_session', JSON.stringify({ email: S.me.email, name: S.me.name })); } catch(e){} }
+function saveSession(){ try { localStorage.setItem('rf_session', JSON.stringify({ email: S.me.email, name: S.me.name, sig: SESSION.sig || '' })); } catch(e){} }
+function sessionWrite(){ try { localStorage.setItem('rf_session', JSON.stringify({ email: SESSION.email || '', name: SESSION.name || '', sig: SESSION.sig || '' })); } catch(e){} }
 function clearSession(){ SESSION = {}; try { localStorage.removeItem('rf_session'); localStorage.removeItem('rf_cache'); } catch(e){} }
 
 /* ── boot cache — เปิดแอปติดทันทีด้วยข้อมูลรอบก่อน แล้ว sync ของจริงเบื้องหลัง (list ใช้ ~3 วิ) ── */
@@ -3186,21 +3194,100 @@ function parseJwt(tok){
   const s = atob(b);
   return JSON.parse(decodeURIComponent(Array.prototype.map.call(s, c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')));
 }
+/* ══ v6.13 ลายเซ็นล็อกอิน (ความปลอดภัย · Surat 2026-12-21 อนุมัติแบบ ก) ══════════════════════
+   เดิม: อ่านอีเมลจากบัตร Google ในเครื่องแล้วส่งอีเมลเปล่าๆ ให้หลังบ้าน → ใครรู้อีเมลพนักงานก็ปลอมเป็นคนนั้นได้
+   ตอนนี้: ส่งบัตร Google (credential) ให้หลังบ้าน rfLogin ตรวจกับ Google → ได้ลายเซ็น 30 วัน เก็บใน rf_session.sig
+           ทุกคำขอแนบ sig · ใช้ทุกวันหลังบ้านต่ออายุให้เอง (newSig) · หมดอายุ/ไม่มี → needReauth()
+   needReauth: (1) บัตรผ่านกลาง Hub (rattana_pass) ถ้ามี (2) Google เข้าอัตโนมัติ (เคยกดเข้าเครื่องนี้แล้ว ไม่ต้องกดอะไร)
+               (3) ไม่ได้ทั้งคู่ → หน้าเข้าสู่ระบบ + บอกว่าทำไม (ครั้งเดียว) */
+function sigOk(){
+  const a = String(SESSION.sig || '').split('|');
+  return a.length === 3 && +a[1] > Date.now() && a[0] === String(SESSION.email || '').toLowerCase();
+}
+async function authPost(body){
+  const r = await fetch(CFG.exec, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
+  return r.json();
+}
+function loginErrTh(msg){
+  msg = String(msg || '');
+  if (/inactive/i.test(msg)) return 'บัญชีของคุณถูกปิดใช้งาน (inactive) — ติดต่อผู้ดูแลระบบ';
+  if (/user not found/i.test(msg)) return 'ไม่พบอีเมลนี้ในรายชื่อผู้ใช้ Rattana — ติดต่อผู้ดูแลระบบเพื่อเพิ่มสิทธิ์';
+  return msg || 'เข้าสู่ระบบไม่สำเร็จ ลองใหม่อีกครั้ง';
+}
+let _gsiReady = false, _gsiWait = null;
 function initGsi(){
   if (!(window.google && google.accounts && google.accounts.id)) { setTimeout(initGsi, 250); return; }
-  google.accounts.id.initialize({ client_id: CFG.clientId, callback: onCredential });
+  // auto_select = คนที่เคยกดเข้าเครื่องนี้แล้ว ได้บัตรใหม่เองโดยไม่ต้องกด (ใช้ตอนลายเซ็นหมด/ยังไม่มี) · กดออกจากระบบแล้วจะไม่เข้าเอง (disableAutoSelect)
+  google.accounts.id.initialize({ client_id: CFG.clientId, callback: onCredential, auto_select: true, cancel_on_tap_outside: false });
+  _gsiReady = true;
   const holder = document.getElementById('gsiBtn');
   if (holder) google.accounts.id.renderButton(holder, { theme:'outline', size:'large', shape:'pill', text:'signin_with', locale:'th' });
+}
+// เข้าเงียบด้วย Google (One Tap อัตโนมัติ) → true เมื่อได้ลายเซ็น · ไม่ขึ้น/ถูกปิด/รอนานเกิน 8 วิ → false
+function silentGsi(){
+  return new Promise(function(resolve){
+    let done = false;
+    const fin = function(v){ if (done) return; done = true; _gsiWait = null; resolve(v); };
+    const go = function(){
+      if (!_gsiReady) { setTimeout(go, 250); return; }
+      _gsiWait = fin;
+      try {
+        google.accounts.id.prompt(function(n){
+          try { if (n.isNotDisplayed() || n.isSkippedMoment() || (n.isDismissedMoment() && n.getDismissedReason() !== 'credential_returned')) fin(false); } catch(e){}
+        });
+      } catch(e){ fin(false); }
+    };
+    go();
+    setTimeout(function(){ fin(false); }, 8000);
+  });
+}
+let _reauth = null, _reauthFailed = false;   // failed = เข้าเงียบไม่ได้แล้ว รอคนกดปุ่ม (ไม่เด้ง One Tap ซ้ำทุกรอบรีเฟรช)
+function needReauth(){
+  if (_reauth) return _reauth;
+  if (_reauthFailed) { if (!S.tasks.length) showLogin(); return Promise.resolve(false); }
+  SESSION.sig = ''; sessionWrite();
+  if (!S.tasks.length) {   // ยังไม่มีอะไรบนจอ → หน้าเข้าสู่ระบบแบบหมุนรอ (ไม่ใช่จอว่าง)
+    showLogin();
+    document.getElementById('gsiBtn').style.display = 'none';
+    document.getElementById('loginSpin').style.display = 'flex';
+    document.getElementById('loginErr').style.display = 'none';
+  }
+  _reauth = (async function(){
+    let pass = ''; try { pass = localStorage.getItem('rattana_pass') || ''; } catch(e){}
+    if (pass) {
+      try {
+        const j = await authPost({ action: 'rfPass', pass: pass });
+        if (j && j.ok && (!SESSION.email || j.email === SESSION.email)) { SESSION = { email: j.email, name: j.name || SESSION.name || '', sig: j.sig }; sessionWrite(); return true; }
+      } catch(e){}
+    }
+    if (await silentGsi()) return true;
+    _reauthFailed = true;
+    showLoginErr('ระบบเข้าสู่ระบบแบบใหม่ ปลอดภัยขึ้น — กดเข้าสู่ระบบด้วย Google อีกครั้ง (ครั้งเดียว ใช้ต่อได้เลย)', true);
+    return false;
+  })();
+  _reauth.then(function(ok){ _reauth = null; if (ok) { loadAll(!!S.tasks.length).then(initSession); wqFlush(); } });
+  return _reauth;
 }
 function onCredential(resp){
   let p = null;
   try { p = parseJwt(resp.credential); } catch(e){}
-  if (!p || !p.email) { showLoginErr('อ่านข้อมูลบัญชี Google ไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
-  SESSION = { email: String(p.email).toLowerCase(), name: p.name || '' };
-  document.getElementById('gsiBtn').style.display = 'none';
-  document.getElementById('loginSpin').style.display = 'flex';   // v5.7: rt-login-msg is-busy = แถวเดียว (วงหมุน + ข้อความ)
-  document.getElementById('loginErr').style.display = 'none';
-  loadAll(false).then(initSession);   // ล็อกอินครั้งแรกต้องเปิด auto-refresh/นอติ/ลากรีเฟรช เหมือนตอน boot ด้วย
+  if (!p || !p.email) { if (_gsiWait) _gsiWait(false); showLoginErr('อ่านข้อมูลบัญชี Google ไม่สำเร็จ ลองใหม่อีกครั้ง'); return; }
+  const waiter = _gsiWait;   // เข้าเงียบจาก needReauth → ให้ needReauth โหลดต่อเอง
+  if (!waiter) {
+    document.getElementById('gsiBtn').style.display = 'none';
+    document.getElementById('loginSpin').style.display = 'flex';   // v5.7: rt-login-msg is-busy = แถวเดียว (วงหมุน + ข้อความ)
+    document.getElementById('loginErr').style.display = 'none';
+  }
+  authPost({ action: 'rfLogin', idToken: resp.credential }).then(function(j){
+    if (!j || !j.ok) { if (waiter) waiter(false); else showLoginErr(loginErrTh(j && j.error)); return; }
+    if (SESSION.email && SESSION.email !== j.email) { try { localStorage.removeItem('rf_cache'); } catch(e){} }   // เปลี่ยนบัญชี = ไม่ใช้ข้อมูลค้างของบัญชีเดิม
+    SESSION = { email: j.email, name: j.name || p.name || '', sig: j.sig };
+    sessionWrite(); _reauthFailed = false;
+    if (waiter) { waiter(true); return; }
+    loadAll(false).then(initSession);   // ล็อกอินครั้งแรกต้องเปิด auto-refresh/นอติ/ลากรีเฟรช เหมือนตอน boot ด้วย
+  }).catch(function(){
+    if (waiter) waiter(false); else showLoginErr('เชื่อมต่อไม่ได้ — เน็ตหลุดหรือสัญญาณอ่อน ลองใหม่อีกครั้ง');
+  });
 }
 // เปิดระบบที่ต้องมี session — เรียกได้ซ้ำ (startPolling กันซ้ำในตัวเอง)
 function initSession(){
@@ -3214,10 +3301,11 @@ function initSession(){
   startPolling();     // รีเฟรชอัตโนมัติ — เห็นงานใหม่/นอติโดยไม่ต้องรีเฟรชเอง
   initPullRefresh();  // มือถือ: ลากลงบนสุดเพื่อรีเฟรช
 }
-function showLoginErr(msg){
+function showLoginErr(msg, info){
   showLogin();
   const el = document.getElementById('loginErr');
   el.textContent = msg; el.style.display = 'block';
+  el.classList.toggle('info', !!info);   // v6.13 info = แจ้งให้ทราบ (กรมท่าอ่อน) ไม่ใช่ผิดพลาด (แดง)
   document.getElementById('gsiBtn').style.display = 'flex';
   document.getElementById('loginSpin').style.display = 'none';
 }
@@ -3404,6 +3492,7 @@ function scheduleLoadRetry(){
 // ⚠️ ตัวจัดการปุ่ม "ลองเดี๋ยวนี้" (RF.retryLoad) อยู่ล่างไฟล์ — ตรงนี้อยู่เหนือ `const RF = {}` เขียนไม่ได้
 async function loadAll(silent){
   if (!SESSION.email) { showLogin(); return; }
+  if (!sigOk()) { needReauth(); return; }   // v6.13 ยังไม่มี/หมดลายเซ็น → เข้าใหม่ก่อน แล้ว needReauth โหลดต่อเอง
   if (_loadBusy) return;                     // v4.64: มีคำขอค้างอยู่แล้ว — ยิงซ้อนมีแต่ทำให้ช้าลง
   _loadBusy = true; _loadT0 = Date.now();
   if (!silent) { S.loading = true; showApp(); render(); }
@@ -3481,6 +3570,7 @@ async function loadAll(silent){
     }
   } catch(e){
     const msg = String(e.message || e);
+    if (e && e.needLogin) { if (S.loading) { S.loading = false; } return; }   // v6.13 needReauth จัดการต่อ (เข้าใหม่แล้วโหลดเอง)
     if (/user not found|user inactive/i.test(msg)) {
       clearSession();
       showLoginErr(/inactive/i.test(msg) ? 'บัญชีของคุณถูกปิดใช้งาน (inactive) — ติดต่อผู้ดูแลระบบ' : 'ไม่พบอีเมลนี้ในรายชื่อผู้ใช้ Rattana — ติดต่อผู้ดูแลระบบเพื่อเพิ่มสิทธิ์');
@@ -14168,7 +14258,7 @@ function loadLastView(){
     /* v4.8: เปิดจากลิงก์งาน (?task=) — ถ้างานนั้นมีใน cache อยู่แล้ว เปิดเลยไม่ต้องรอ loadAll
        เดิมรอ resolvePendingOpen() ที่ท้าย loadAll อย่างเดียว พอ loadAll คืนก่อนกำหนด (มีเขียนค้าง)
        ลิงก์เลยไม่เด้งไปหน้างานเลย — Surat เจอจริง 30 ก.ค. */
-    if (loadCache()) { S.loading = false; showApp(); render(); restoreScroll(); resolvePendingOpen(true); loadAll(true); }   // มี cache → โชว์ทันที + คืนตำแหน่งเดิม + sync เงียบ
+    if (loadCache()) { S.loading = false; showApp(); render(); restoreScroll(); resolvePendingOpen(true); loadAll(true); }   // v6.13 ยังไม่มีลายเซ็น = loadAll ส่งต่อให้ needReauth เอง   // มี cache → โชว์ทันที + คืนตำแหน่งเดิม + sync เงียบ
     else loadAll(false);
     initSession();
   }
