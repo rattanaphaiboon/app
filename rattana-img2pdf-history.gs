@@ -3,9 +3,9 @@
 //         (Execute as: Me / Who has access: Anyone)
 //
 // เช็กว่า deploy เวอร์ชันใหม่แล้วจริงไหม: เปิด URL ต่อท้าย ?action=ping
-//   ต้องเห็น {"ok":true,"version":"5.9", ...} ถ้าเห็นเวอร์ชันเก่า/ไม่มี version = ยัง deploy ไม่ติด
+//   ต้องเห็น {"ok":true,"version":"6.0", ...} ถ้าเห็นเวอร์ชันเก่า/ไม่มี version = ยัง deploy ไม่ติด
 
-var VERSION = '5.9';
+var VERSION = '6.0';
 var FOLDER_NAME = 'Rattana Scanner Files';
 var SHARED_FOLDER_NAME = 'ส่วนกลาง (ทุกคนเห็นได้)';
 var RETENTION_DAYS = 90;
@@ -99,6 +99,36 @@ function getFolderSheet_() {
   return sheet;
 }
 
+// เพิ่มแถวทะเบียนแล้วล็อกช่องรายชื่อให้เป็นข้อความ ไม่ให้ชีตแปลง "11024, 65032" เป็นตัวเลข (v6.0)
+function appendFolderRow_(sheet, values) {
+  sheet.appendRow(values);
+  var row = sheet.getLastRow();
+  var cell = sheet.getRange(row, F_MEMBERS);
+  cell.setNumberFormat('@');
+  if (values[F_MEMBERS - 1]) cell.setValue(values[F_MEMBERS - 1]);
+}
+
+// รันครั้งเดียวจากตัวแก้ไข: แก้รายชื่อที่ชีตเคยแปลงเป็นตัวเลขให้กลับเป็นรหัสพนักงานคั่นด้วย ", " + ล็อกทั้งคอลัมน์เป็นข้อความ
+function fixFolderMembers() {
+  var sheet = getFolderSheet_();
+  var last = Math.max(sheet.getLastRow(), 2);
+  sheet.getRange(2, F_MEMBERS, last - 1, 1).setNumberFormat('@');
+  var rows = readFolderRows_(sheet);
+  var fixed = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var before = String(rows[i][F_MEMBERS - 1] || '');
+    if (!before) continue;
+    var after = membersToText_(textToMembers_(before));
+    if (after !== before) {
+      sheet.getRange(i + 2, F_MEMBERS).setNumberFormat('@').setValue(after);
+      Logger.log('แถว ' + (i + 2) + ' "' + rows[i][F_NAME - 1] + '": ' + before + ' → ' + after);
+      fixed++;
+    }
+  }
+  Logger.log('แก้แล้ว ' + fixed + ' โฟลเดอร์');
+  return fixed;
+}
+
 // จัดหน้าตาแท็บให้อ่านรู้เรื่องตอนเปิดดูในชีต (ทำครั้งเดียวตอนเขียนหัวตาราง)
 function formatFolderSheet_(sheet) {
   try {
@@ -144,8 +174,16 @@ function allFolders_() {
 }
 
 // รายชื่อคนที่เห็นได้ เก็บเป็นรหัสพนักงานคั่นด้วยจุลภาค — ตัดซ้ำและตัดช่องว่างให้เรียบร้อย
+// v6.0: รายชื่อคนที่เห็นได้ เคยเขียนลงชีตเป็น "11024,65032" แล้วชีตตีความเป็นตัวเลข 1,102,465,032
+// → อ่านกลับมาได้คนเดียวชื่อ "1102465032" ไม่ตรงใคร โฟลเดอร์ "เฉพาะบางคน" เลยไม่มีใครเห็น (เจอกับโฟลเดอร์ เลขบัญชี 21/12/2569)
+// แก้ 3 ชั้น: เขียนคั่นด้วย ", " + บังคับคอลัมน์เป็นข้อความ (@) + ตอนอ่าน ถ้าเจอก้อนตัวเลขยาวหาร 5 ลงตัว ให้หั่นเป็นรหัส 5 หลัก
 function textToMembers_(v) {
-  return String(v || '').split(',').map(function (s) { return s.trim(); }).filter(function (s) { return !!s; });
+  var raw = String(v || '').trim();
+  var list = raw.split(/[,;\s]+/).map(function (s) { return s.trim(); }).filter(function (s) { return !!s; });
+  if (list.length === 1 && /^\d{10,}$/.test(list[0]) && list[0].length % 5 === 0) {
+    list = list[0].match(/\d{5}/g);
+  }
+  return list;
 }
 function membersToText_(list) {
   if (!list) return '';
@@ -156,7 +194,7 @@ function membersToText_(list) {
     if (!v || seen[v]) continue;
     seen[v] = true; out.push(v);
   }
-  return out.join(',');
+  return out.join(', ');   // v6.0 คั่นด้วย ", " ชีตจะไม่ตีเป็นตัวเลข
 }
 
 // สิทธิมี 3 แบบ: private = เฉพาะเจ้าของ · some = เฉพาะคนในรายชื่อ · all = ทุกคน
@@ -246,7 +284,7 @@ function linkFolder_(empId, ownerName, rawUrl, visibility, members) {
   var id = newFolderId_();
   var created;
   try { created = folder.getDateCreated().toISOString(); } catch (e3) { created = new Date().toISOString(); }
-  getFolderSheet_().appendRow(folderRowValues_(id, folder.getName(), empId, String(ownerName || ''), created, vis, driveId, true, mem));
+  appendFolderRow_(getFolderSheet_(), folderRowValues_(id, folder.getName(), empId, String(ownerName || ''), created, vis, driveId, true, mem));
   return { ok: true, folder: { id: id, name: folder.getName(), ownerEmpId: empId, ownerName: String(ownerName || ''),
     createdAt: created, visibility: vis, driveFolderId: driveId, linked: true, members: textToMembers_(mem) } };
 }
@@ -281,7 +319,7 @@ function syncDriveFolders_(empId, name) {
       var f = it.next();
       if (f.isTrashed() || known[f.getId()]) continue;
       // โฟลเดอร์ส่วนกลางที่สร้างมือไม่รู้ว่าใครทำ จึงไม่ผูกเจ้าของ = ลบจากในแอปไม่ได้ (ลบใน Drive เอา)
-      sheet.appendRow(folderRowValues_(newFolderId_(), f.getName(), ownerId, ownerName, f.getDateCreated().toISOString(), visibility, f.getId(), false, ''));
+      appendFolderRow_(sheet, folderRowValues_(newFolderId_(), f.getName(), ownerId, ownerName, f.getDateCreated().toISOString(), visibility, f.getId(), false, ''));
       known[f.getId()] = true;
       added++;
     }
@@ -311,7 +349,7 @@ function createFolder_(empId, ownerName, rawName, visibility, members) {
   var driveFolder = parent.createFolder(driveName);
 
   var id = newFolderId_();
-  getFolderSheet_().appendRow(folderRowValues_(id, name, empId, String(ownerName || ''), new Date().toISOString(), vis, driveFolder.getId(), false, mem));
+  appendFolderRow_(getFolderSheet_(), folderRowValues_(id, name, empId, String(ownerName || ''), new Date().toISOString(), vis, driveFolder.getId(), false, mem));
   return { ok: true, folder: { id: id, name: name, ownerEmpId: empId, ownerName: String(ownerName || ''), createdAt: new Date().toISOString(), visibility: vis, driveFolderId: driveFolder.getId(), linked: false, members: textToMembers_(mem) } };
 }
 
@@ -327,7 +365,7 @@ function setFolderAccess_(id, empId, visibility, members) {
     var mem = vis === 'some' ? membersToText_(members) : '';
     if (vis === 'some' && !mem) return { ok: false, error: 'เลือกคนที่จะให้เห็นอย่างน้อย 1 คน' };
     sheet.getRange(i + 2, F_VISIBILITY).setValue(vis);
-    sheet.getRange(i + 2, F_MEMBERS).setValue(mem);
+    sheet.getRange(i + 2, F_MEMBERS).setNumberFormat('@').setValue(mem);
     return { ok: true, folderId: id, visibility: vis, members: textToMembers_(mem) };
   }
   return { ok: false, error: 'not found' };
