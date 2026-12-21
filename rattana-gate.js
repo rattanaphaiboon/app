@@ -15,7 +15,7 @@
      อีเมลไม่อยู่ใน Users Sheet / แอปที่ไม่ได้ตั้งไว้ = ไม่บัง */
 (function () {
   if (window.RattanaGate) return;
-  var VER = 'v1.8';   /* v1.8 Role ล่าสุดจากชีต Users เขียนกลับ session กลาง (rattana_session) เมื่อไม่ตรง แอปเปิดครั้งถัดไปได้สิทธิ์ใหม่ ไม่ต้องออกแล้วเข้าใหม่ (Surat 2026-12-11 · T-0105) · v1.7 ใส่ทั้ง min_role และ allowed_depts = ผ่านข้อใดข้อหนึ่งก็เข้าได้ (Surat 2026-12-08) · v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
+  var VER = 'v1.9';   /* v1.9 หลังบ้านตอบแค่เข้าได้/ไม่ได้ (no = แอปที่ Role/แผนกไม่ถึง) ไม่ส่งแผนก+กติกาแอปแล้ว · หน้าบังไม่บอก Role/แผนกที่ต้องใช้ (ผลตรวจความปลอดภัย 2026-12-21 · Surat เลือก ก) · v1.8 Role ล่าสุดจากชีต Users เขียนกลับ session กลาง (rattana_session) เมื่อไม่ตรง แอปเปิดครั้งถัดไปได้สิทธิ์ใหม่ ไม่ต้องออกแล้วเข้าใหม่ (Surat 2026-12-11 · T-0105) · v1.7 ใส่ทั้ง min_role และ allowed_depts = ผ่านข้อใดข้อหนึ่งก็เข้าได้ (Surat 2026-12-08) · v1.6 บังจอตาม min_role / allowed_depts ของชีต Hub · v1.5 ล็อกแอปรายคน (คอลัมน์ แอปที่เข้าได้) · v1.4 จดแอปที่พามา (ลงทะเบียนเสร็จกดกลับได้) · v1.3 แอปวาดหน้าใหม่แล้วหน้าบังหาย → ใส่กลับเอง (ตรวจทุก 1 วิ) · v1.2 หน้าบังแบบ Rattana CI (กรมท่า-ทอง · การ์ดกระจก · 3 ขั้น) · v1.1 ตรวจซ้อนกันไม่หาย */
   var API = 'https://script.google.com/macros/s/AKfycby84X40inD9qNolqDB2M-iIC4MufFMD5VQAubf_iwZGb77FRWRx-ij04xzIx5DCP32_hQ/exec';
   var OA = 'https://line.me/R/ti/p/@869ayfup', KEY = 'rattana_gate_v3', busy = false, last = '', queued = null, blockedFor = '', gateEl = null, cssEl = null;
   function ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -43,7 +43,7 @@
   var ALWAYS = ['', 'index', 'rattana-hub', 'rattana-ticket'];   /* เข้าได้เสมอ: Hub (ล็อกอิน/เลือกแอป) · Ticket (แจ้งปัญหา/ลงทะเบียน) */
   var NAMES = { 'rattana-sales-app': 'Sales App (ขายสินค้า)', 'rattana-sales': 'Rattana Sales (ขายสินค้า รุ่นใหม่)', 'rattana-hub': 'Rattana Hub' };
   var myApps = null;   /* null = ยังไม่รู้ · [] = ไม่จำกัด · [..] = เข้าได้เฉพาะ */
-  var me = { role: 0, depts: [], rules: {} };   /* v1.6 role 0 = ไม่รู้ (ไม่บังตามกติกา Hub) */
+  var me = { role: 0, no: {}, rules: {} };   /* v1.9 no = { แอป: 'role' } จากหลังบ้าน · rules เก็บไว้เฉพาะผลเก่าในเครื่อง */
   function cacheGet(e) { try { var c = JSON.parse(ls(KEY) || 'null'); return c && c.e === e ? c : null; } catch (x) { return null; } }
   function cacheSet(e, j) { try { localStorage.setItem(KEY, JSON.stringify({ e: e, j: j, until: Date.now() + TTL })); } catch (x) {} }
   function appName(u) {   /* ลิงก์หรือชื่อ → ชื่อไฟล์ ไม่มี .html ตัวเล็ก */
@@ -56,10 +56,11 @@
     var n = appName(u);
     if (ALWAYS.indexOf(n) >= 0) return '';
     if (myApps && myApps.length && myApps.indexOf(n) < 0) return 'app';
-    var r = me.role && me.rules ? me.rules[n] : null;
+    if (me.no && me.no[n]) return 'role';   /* v1.9 หลังบ้านตัดสินแล้ว */
+    var r = me.role && me.rules ? me.rules[n] : null;   /* ผลเก่าในเครื่อง (ก่อน v1.9) */
     if (r) {   /* v1.7 ใส่ช่องเดียว = ต้องผ่านช่องนั้น · ใส่ทั้งสอง = Role ถึง หรือ แผนกตรง */
       var hasR = !!r.r, hasD = !!(r.d && r.d.length);
-      var okR = hasR && me.role >= r.r, okD = hasD && me.depts.some(function (d) { return r.d.indexOf(d) >= 0; });
+      var okR = hasR && me.role >= r.r, okD = hasD && (me.depts || []).some(function (d) { return r.d.indexOf(d) >= 0; });
       if ((hasR || hasD) && !okR && !okD) return 'role';
     }
     return '';
@@ -105,9 +106,7 @@
     var d = gateEl = document.createElement('div'); d.id = 'rtGate'; d.setAttribute('data-kind', kind); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-labelledby', 'rtGateT');
     if (kind === 'role') {   /* v1.6 Role/แผนกไม่ถึงตามชีต Hub */
       var esc2 = function (t) { return String(t).replace(/[<>&"]/g, ''); };
-      var rr = (me.rules && me.rules[pageName()]) || {}, need = [];
-      if (rr.r) need.push('Role ' + rr.r + ' ขึ้นไป');
-      if (rr.d && rr.d.length) need.push('แผนก' + rr.d.join(', '));
+      var need = [];   /* v1.9 ไม่บอก Role/แผนกที่ต้องใช้ (หลังบ้านไม่ส่งกติกาแล้ว) */
       d.innerHTML = '<div class="g-card">' +
         '<img class="g-logo" src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-logo-navy.png" alt="RATTANA" onerror="this.style.display=\'none\'">' +
         '<div class="g-badge"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>' +
@@ -152,7 +151,7 @@
   function apply(e, j) {
     j = j || {};
     myApps = cleanApps(j.apps);
-    me = { role: parseInt(j.role, 10) || 0, depts: Array.isArray(j.depts) ? j.depts : [], rules: (j.rules && typeof j.rules === 'object') ? j.rules : {} };
+    me = { role: parseInt(j.role, 10) || 0, no: (j.no && typeof j.no === 'object') ? j.no : {}, depts: Array.isArray(j.depts) ? j.depts : [], rules: (!j.no && j.rules && typeof j.rules === 'object') ? j.rules : {} };
     try { window.dispatchEvent(new CustomEvent('rattana-gate-apps', { detail: { email: e, apps: myApps.slice() } })); } catch (x) {}
     var w = why(pageName());
     if (w) { block(e, w, myApps); return; }
@@ -193,7 +192,7 @@
       .then(function (j) {
         next();
         if (!j || !j.ok) return;   /* ตอบผิดปกติ = ไม่บัง (หรือใช้ผลเดิม) */
-        var keep = { reg: !!j.reg, apps: cleanApps(j.apps), role: j.role, depts: j.depts, rules: j.rules };
+        var keep = { reg: !!j.reg, apps: cleanApps(j.apps), role: j.role, no: j.no, depts: j.depts, rules: j.no ? undefined : j.rules };   /* v1.9 หลังบ้านเก่ายังส่ง rules = ใช้ไปก่อน */
         cacheSet(e, keep);
         syncRole(e, keep);   /* v1.8 */
         apply(e, keep);
