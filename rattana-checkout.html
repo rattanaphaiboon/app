@@ -3581,7 +3581,7 @@ let CHECKER = LSget('rattana_checker') || '';
 /* ที่อยู่ Apps Script — เก็บไว้ในเครื่อง ตั้งจากในแอปได้เลย (ปุ่ม "ตั้งค่าการบันทึก")
    เก็บใน localStorage ไม่ใช่ฝังในไฟล์ พออัปเดตไฟล์ใหม่ค่าที่ตั้งไว้จะไม่หาย */
 /* รุ่นของไฟล์ — ไว้ดูว่าที่เปิดอยู่เป็นไฟล์ล่าสุด หรือไฟล์เก่าที่ยังค้างในเครื่อง */
-const BUILD = '2026-12-22 · 227';
+const BUILD = '2026-12-22 · 228';
 const GAS_DEFAULT = 'https://script.google.com/macros/s/AKfycbyveXQsN0hK_nd5gUWZZUfDzztpdwxPhSrSITZ9-yZ41KT7bHbNLbTjZDNReKhtffcw/exec';
 let GAS_URL = LSget('rattana_gas_url') || GAS_DEFAULT;
 /* เปิดจากเครื่องทดสอบ (localhost) = ห้ามเขียนชีตจริง — ตอนเปิดหน้า แอปส่งคิวค้างขึ้นชีตทันที
@@ -6462,7 +6462,11 @@ async function confirmStore() {
         items:withFinal(lids, () => storeShortItems(s)), stock:WAREHOUSE,
         go:pid => { const el = $('sku-' + pid); if (el) { el.scrollIntoView({ block:'center' }); el.classList.add('hit'); } } })) return;
   if ((curStore() || {}).code !== s.code) return;
-  const L = RV_LAST, ok = withFinal(lids, () => confirmStore0(curStore()));
+  const PJ = pn4Store(curStore());           // บันทึกคนจัดของ (BUILD 228)
+  if (!await pn4Gate(PJ)) return;
+  if ((curStore() || {}).code !== s.code) return;
+  const L = RV_LAST, ok = withFinal(lids, () => confirmStore0(curStore(), PJ));
+  if (ok) pn4Send(PJ, { round:'-', team:`ร้าน ${s.name}` }, PJ && PJ.more);
   if (ok) { RV_LAST = L;                     // ใครกด ขาดจริง ใบไหน → ชีต ขาดจริง (BUILD 202)
     shortLog({ job:`เช็คตามร้าน · ${s.name}${s.ref ? ' · ' + s.ref : ''}`, btn:ok === 'more' ? 'ยืนยันเพิ่ม' : s.group ? 'ปิดเซล' : 'ปิดใบจอง',
                ref:s.ref || '', grp:`ร้าน ${s.name}` }); }
@@ -6472,7 +6476,7 @@ async function confirmStore() {
      บรรทัดที่ยังไม่มีในชีต           → แถวเต็มแบบเดิม
      บรรทัดที่มีแถว "โอนจาก C4" อยู่   → แถวเต็ม แต่ ได้ = ส่วนที่เพิ่มจากที่โอน (ขาด = ยอดจริงที่ยังขาด)
      บรรทัดที่ปิดแล้ว (ร้าน/ทีม)        → แถว "ยืนยันเพิ่ม" เฉพาะที่ได้เพิ่ม · ไม่มีอะไรเพิ่ม = ไม่ลง */
-function confirmStore0(s) {
+function confirmStore0(s, PJ) {
   const rows = [], used = {}, usedLv = {};
   let closed = false;
   const hhmm = (d => `${String(d.getHours()).padStart(2,'0')}.${String(d.getMinutes()).padStart(2,'0')}`)(new Date());
@@ -6492,6 +6496,7 @@ function confirmStore0(s) {
         'รหัสเซล':l.slmn, 'ผู้เช็ค':CHECKER, 'เวลาเช็ค':thaiDate(TODAY) + ' ' + hhmm,
         '%ที่แบ่ง':'-', 'AVG ที่เคยซื้อ':l.avg, 'กลุ่มที่เช็ค':`ร้าน ${shop}`,
       };
+      if (PJ) base['ผู้จัด'] = PJ.whoOf(k.product).join(' + ');         // คนจัดของ (BUILD 228)
       if (x.closed) {
         closed = true;
         if (x.add <= 0) continue;
@@ -7853,17 +7858,32 @@ async function confirmTransfer() {
      (อ่านไม่ทัน 4 วิ = ไปต่อด้วยที่มี · แถวโอนที่มาหลังปิดงาน confApply นับให้แล้ว) */
   TR_BUSY = true;
   try { await Promise.race([loadConf(true), new Promise(r => setTimeout(r, 4000))]); } catch(e) {} finally { TR_BUSY = false; }
-  const list = transferList(), slip = transferSheetRows(list);
-  const adds = [];
-  JOBS.filter(j => j.round === curRnd()).forEach(j => {
-    const c = computeJob(j), acc = {}, xs = xsRows(j, c, { onlyConf:true });   // ของเกิน (BUILD 95)
-    const rows = sheetRows(j, c, { onlyConf:true, acc });       // บิลที่ปิดงานแล้ว → ยืนยันเพิ่ม
-    const part = transferPartRows(j, c);                        // บิลที่ยังไม่ปิด → โอนจาก C4 · รอปิดงาน
-    if (rows.length || part.rows.length || xs.rows.length) adds.push({ j, c, rows, acc, part, xs });
-  });
+  const build = () => {
+    const list = transferList(), slip = transferSheetRows(list), adds = [];
+    JOBS.filter(j => j.round === curRnd()).forEach(j => {
+      const c = computeJob(j), acc = {}, xs = xsRows(j, c, { onlyConf:true });   // ของเกิน (BUILD 95)
+      const rows = sheetRows(j, c, { onlyConf:true, acc });     // บิลที่ปิดงานแล้ว → ยืนยันเพิ่ม
+      const part = transferPartRows(j, c);                      // บิลที่ยังไม่ปิด → โอนจาก C4 · รอปิดงาน
+      if (rows.length || part.rows.length || xs.rows.length) adds.push({ j, c, rows, acc, part, xs });
+    });
+    return { list, slip, adds };
+  };
+  let B = build();
+  if (B.slip.rows.length || B.adds.length) {                    // บันทึกคนจัดของที่ยกจาก C4 (BUILD 228) — แล้วคิดยอดใหม่ (ชีตอัปเดตระหว่างกล่องเปิดได้)
+    const at = curRnd() + '|' + curTag();
+    if (!await pn4Gate(pn4Trans(B))) return;
+    if (!onScreen('scr-transfer') || at !== curRnd() + '|' + curTag()) return;
+    B = build();
+  }
+  const { list, slip, adds } = B, PJ = pn4Trans(B);
+  if (PJ && w1PnSlots(PJ).some(sl => !w1PnGet(PJ, sl).length)) return confirmTransfer();   // มีช่องใหม่โผล่มา — ถามอีกรอบ
   if (!slip.rows.length && !adds.length) {
     toast(list.some(e => e.tr > 0) ? `ไม่มีของที่ยกมาใหม่จาก ${FROM_WH} — ออกใบโอนและลงชีตไปครบแล้ว`
                                    : `ยังไม่ได้ยิงของที่ยกมาจาก ${FROM_WH}`, 'warning'); return; }
+  if (PJ) adds.forEach(a => {
+    a.rows.forEach(r => { const v = PJ.whoOf(r); if (v) r['ผู้จัด'] = v.join(' + '); });
+    a.part.rows.forEach(r => { r['ผู้จัด'] = PJ.c4().join(' + '); });
+  });
   flushLive();
   if (slip.rows.length &&
       queueRows(slip.rows, { round:curRnd(), team:`โอน ${FROM_WH}→${WAREHOUSE}`, what:`ออกใบโอน` }, SHEET_MOVE, true))
@@ -7881,6 +7901,7 @@ async function confirmTransfer() {
       a.part.commit(); a.xs.commit(); nPart += pr.length;
     }
   });
+  if (slip.rows.length || nAdd || nPart) pn4Send(PJ, { round:curRnd(), team:`โอน ${FROM_WH}→${WAREHOUSE}` }, false);
   if (CHECKER && (slip.rows.length || nAdd || nPart)) mk.push(['ยืนยันใบโอน', `โอน ${FROM_WH}→${WAREHOUSE}${chanSfx()}`, curRnd()]);
   liveMarks(mk);
   save(); renderTransfer();
@@ -8051,7 +8072,7 @@ function renderStale() {
        (รุ่น 29–31 ใช้วันทำงานตัดสิน ใบจองวันใหม่เข้าตอนสาย ๆ แล้วยอดที่ยิงค้างของเมื่อวานถูกลบทิ้ง — แก้ 30/09) */
 /* used = ยอดในกองที่ยืนยันลงชีตไปแล้ว · subsSent = ของทดแทนที่ลงชีตไปแล้ว · tsent = ยอดโอนที่ออกใบไปแล้ว
    sused = ยอดเช็คตามร้านที่ลงชีตแล้ว · tused = ยอดโอนจาก C4 ที่ลงชีต ยืนยันเช็ค แล้ว (BUILD 35) */
-const DAY_KEYS = ['scans','sscans','tscans','cscans','subs','doneStore','doneJob','unknown','used','subsSent','tsent','sused','tused','lvs','usedLv','susedLv','expj'];
+const DAY_KEYS = ['scans','sscans','tscans','cscans','subs','doneStore','doneJob','unknown','used','subsSent','tsent','sused','tused','lvs','usedLv','susedLv','expj','pn4'];
 const DAY_EMPTY = k => k === 'unknown' ? [] : {};
 const hasDayData = () => ['scans','sscans','tscans','cscans','subs'].some(k =>
   Object.values(state[k] || {}).some(v => Array.isArray(v) ? v.length : v > 0)) || Object.keys(state.doneStore || {}).length;
@@ -8411,6 +8432,10 @@ async function loadConf(force) {
     const was = JSON.stringify(confLines()) + JSON.stringify(xsPools()), key = day + '|' + wh, wasOk = !!CONF.ok[key];
     delete CONF.by[key]; CONF.by[key] = rows; CONF.ok[key] = true; confAt = Date.now();   // ลบก่อนใส่ = ขยับเป็นชุดล่าสุด
     CONF.xs[key] = xsNew;
+    /* คนจัดของที่ลงไว้แล้ว (คอลัมน์ ผู้จัด) — ยืนยันเพิ่มจากเครื่องไหนก็ขึ้นชื่อเดิมให้ (BUILD 228) · แถวโอนจาก C4 ไม่เอา */
+    const wi = cols.indexOf('ผู้จัด');
+    CONF.who = { key, rows:wi < 0 ? [] : list.map(r => (r.c || []).map(cellTxt)).filter(c => c[wi] && !String(c[ix[7]] || '').startsWith(PART_TXT))
+      .map(c => [c[ix[0]], c[ix[1]], c[wi]]) };
     // ที่ส่งถึงชีตก่อนเริ่มอ่านรอบนี้นานพอ (1 นาที) ถือว่าอยู่ในที่อ่านมาแล้ว
     confSent = confSent.filter(x => !(x.date === day && x.wh === wh) || x.at > t0 - 60000);
     confVer++; confSave();
@@ -9891,6 +9916,7 @@ function cardOf(r) {
    บรรทัดที่ยังไม่เคยยืนยัน = แถวเต็มแบบเดิม · บรรทัดที่ยืนยันไปแล้ว (มีในชีต) = แถว "ยืนยันเพิ่ม" เฉพาะยอดที่ได้เพิ่ม
    ไม่มีอะไรเพิ่มก็ไม่ลง (ผู้ใช้เลือก 30/09: ไม่ลงซ้ำทั้งชุด)
    opt.onlyConf = ลงเฉพาะบรรทัดที่ยืนยันแล้ว (ยืนยันใบโอน) · opt.acc = เก็บของทดแทนที่ลงไป ไว้หักทีหลัง */
+const PN4_ROW = new WeakMap();               // แถว → { d, l, p } ไว้ใส่คนจัดของ (BUILD 228)
 function sheetRows(job = curJob(), c, opt = {}) {
   if (!job) return [];
   c = c || computeJob(job);
@@ -9940,7 +9966,7 @@ function sheetRows(job = curJob(), c, opt = {}) {
       const partTxt = d.part ? ` · รวมโอน C4 ${+(d.confGiven / ou.qtyEA).toFixed(6)}` : '';   // ได้ในแถวนี้ไม่รวมที่โอนไปแล้ว
       const parts = want > 0 ? takeFrom(want, d) : [];
       const own   = parts.filter(x => x.p.id === r.product.id).reduce((s,x)=>s+x.ea,0);
-      const ownU  = own / ou.qtyEA;
+      const ownU  = own / ou.qtyEA, i0 = out.length;
 
       if (d.conf) {
         /* แถวยืนยันเพิ่ม: สั่ง 0 · ได้ = ส่วนที่เพิ่ม · ขาด = ติดลบเท่าส่วนที่เพิ่ม (รวมคอลัมน์ในชีตแล้วยอดถูก)
@@ -9980,6 +10006,7 @@ function sheetRows(job = curJob(), c, opt = {}) {
           'สรุป': `ทดแทน ${r.product.name}`,
         }));
       });
+      for (let i = i0; i < out.length; i++) PN4_ROW.set(out[i], { d, l, p:r.product });   // คนจัดของ (BUILD 228)
     }
   }
   return out;
@@ -11948,9 +11975,14 @@ async function confirmJob() {
   if (!await shortReview({ title:`ตรวจของขาดก่อน${more ? 'ยืนยันเพิ่ม' : 'ปิดงาน'}\nทีม ${job.team.name} · ${rndLabel(job.round)}`,
         okLabel:more ? '✓ ยืนยันเพิ่ม' : '✓ ยืนยันปิดงาน', items:jobShortItems(c), stock:WAREHOUSE, go:pid => { sumFocus = pid; backToScan(); } })) return;
   if ((curJob() || {}).key !== job.key) return;   // เปลี่ยนงานระหว่างกล่องเปิด (เทียบคีย์ — ซิงค์ทะเบียนสร้าง JOBS ใหม่ได้)
+  const PJ = pn4Job(job, c, rows, more);          // บันทึกคนจัดของ (BUILD 228)
+  if (!await pn4Gate(PJ)) return;
+  if ((curJob() || {}).key !== job.key) return;
+  if (PJ) rows.forEach(r => { const v = PJ.whoOf(r); if (v) r['ผู้จัด'] = v.join(' + '); });
   const what = more ? `ยืนยันเพิ่ม ทีม ${job.team.name}` : `ปิดงานทีม ${job.team.name}`;
   const grp = `${job.team.code} ${job.team.name}${chanSfx()}`;
   if (queueRows(rows, { round:job.round, team:grp, what })) {
+    pn4Send(PJ, { round:job.round, team:grp }, more);
     shortLog({ job:`เช็คตามทีม · ทีม ${job.team.name} · ${rndLabel(job.round)}${chanSfx()}`, btn:more ? 'ยืนยันเพิ่ม' : 'ปิดงาน',
                grp, round:job.round });         // ใครกด ขาดจริง งานไหน → ชีต ขาดจริง (BUILD 202)
     markSent(c, false, acc);                 // ยอดที่ลงชีตแล้ว ไม่นับซ้ำในเครื่องนี้
@@ -15535,7 +15567,7 @@ function w1PkHtml(J) {
   const S = w1PkSum(J); if (!S.length) return '';
   return `<div class="w1-pkr"><span class="w1-pkl">ผู้จัด</span>${S.map(x => { const ns = w1PkNm(J, x.who), sub = [...x.bases].filter(b => !ns.includes(b));
     return `<button type="button" class="w1-pkc${x.who === PK_C4 ? ' c4' : ''}${x.who === PK_NONE ? ' none' : ''}${sub.length ? ' sub' : ''}" data-w="${esc(x.who)}" onclick="w1PkSwapPick(this)">${esc(ns.join(' · '))}${
-      sub.length ? ` <small>แทน ${esc(sub.join(', '))}</small>` : ''} <b>${fmtN(x.pids.size)}</b></button>`; }).join('')}
+      sub.length ? ` <small>${sub.every(b => b === PK_C4) ? '' : 'แทน '}${esc(sub.join(', '))}</small>` : ''} <b>${fmtN(x.pids.size)}</b></button>`; }).join('')}
     <span class="w1-pkt">แตะชื่อ = มีคนจัดแทนวันนี้</span></div>`;
 }
 /** รายชื่อให้เลือก: ทีมในไฟล์ → เศษ C4 → พนักงานคลังและขนส่ง W4 (ชื่อเล่นซ้ำ = ชื่อเต็ม) */
@@ -15583,9 +15615,11 @@ async function w1PkGate(J) {
   Object.keys(R).forEach(w => { if (!S.some(x => x.who === w)) delete R[w]; });   // คนที่ไม่อยู่ในงานแล้ว (เปลี่ยนผู้จัด)
   PKG = { J, S };
   const inS = sub => (J.pn || {}).mode !== 'who' || sub.some(b => S.some(z => z.who === b));   // คนตามไฟล์ยังอยู่ (ช่วยกันจัด) / ใส่ชื่อทั้งคัน-ต่อบิล = ไม่ใช่ จัดแทน (BUILD 223)
+  const sbTxt = sub => { const o = sub.filter(b => b !== PK_C4);      // เศษ C4 = งานที่จัด ไม่ใช่คน (BUILD 228)
+    return [o.length ? `${inS(o) ? 'ส่วนของ' : 'แทน'} ${o.join(', ')}` : '', o.length < sub.length ? PK_C4 : ''].filter(Boolean).join(' · '); };
   const blk = x => { const r = R[x.who] || {}, sub = [...x.bases].filter(b => b !== x.who);
     return `<div class="pkg" data-w="${esc(x.who)}">
-      <div class="pkg-h"><b>${esc(x.who)}</b>${sub.length ? `<small class="pkg-sb">${inS(sub) ? 'ส่วนของ' : 'แทน'} ${esc(sub.join(', '))}</small>` : ''}<small>${esc(w1PkRaw(x))}</small></div>
+      <div class="pkg-h"><b>${esc(x.who)}</b>${sub.length ? `<small class="pkg-sb">${esc(sbTxt(sub))}</small>` : ''}<small>${esc(w1PkRaw(x))}</small></div>
       <div class="pkg-g">${PK_GRADE.map((g, i) => `<button type="button" class="g${i}${r.g === g ? ' on' : ''}" data-g="${g}" onclick="w1PkG(this)">${g}</button>`).join('')}</div>
       <div class="pkg-i"${r.g && r.g !== PK_GRADE[0] ? '' : ' hidden'}>${PK_ISS.map(s => `<button type="button" class="${(r.iss || []).includes(s) ? 'on' : ''}" data-s="${esc(s)}" onclick="w1PkI(this)">${esc(s)}</button>`).join('')}
         <input class="pkg-n" type="text" autocomplete="off" maxlength="120" placeholder="อื่น ๆ (พิมพ์เอง)" value="${esc(r.note || '')}" oninput="w1PkGUpd()"></div></div>`; };
@@ -15725,7 +15759,7 @@ function renderW1Pk() {
    W4-Test (BUILD 223 · ผู้ใช้ 22/12 "ใส่ชื่อคนจัดในw4testด้วย"): กล่องเดียวกัน ก่อนให้คะแนนความเรียบร้อย · 3 แบบ ตามคนจัด (เปิดมาแบบนี้ — ช่องละผู้จัดตามไฟล์แบ่งทีม W4
    ชื่อขึ้นให้ ช่อง 'w:<ชื่อ>') / คนเดียวทั้งคัน / แยกต่อบิล · ชื่อที่ใส่ = คนที่ถูกให้คะแนน + คอลัมน์ ผู้จัด ในชีต ยืนยันเช็ค + ชีต คนจัดของ ไฟล์ Check out W4 */
 const SHEET_PN = 'คนจัดของ', PN_MAX = 3, PN_NONE = 'ไม่มีคนจัดในไฟล์แบ่งทีม';
-const w1PnOn = () => /^W[123]$/.test(W1WH) || w1PkOn();
+const w1PnOn = () => /^W[1234]$/.test(W1WH) || w1PkOn();              // W4 = แท็บ ใบขอโอนย้าย/ใบโอนย้าย (BUILD 228)
 const w1PnMode0 = () => w1PkOn() ? 'who' : 'all';
 const pnNorm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
 /** ชื่อของคนในชีตพนักงาน — ชื่อเล่น · ชื่อเล่นซ้ำกับคนอื่นในคลังเดียวกัน = ชื่อเต็ม (ชื่อ - สกุล (ชื่อเล่น)) */
@@ -15742,6 +15776,7 @@ function pnLabel(full) {
 }
 /** ช่องที่ต้องใส่คนจัดของงานนี้ → [{ k, title, sub, def:[ชื่อ], n (รายการ), bills, doc, shop, items }] · [] = ไม่ต้องใส่ */
 function w1PnSlots(J) {
+  if (J.x4) return J.x4.slots(J.pn);                            // W4 เช็คตามทีม/ร้าน/โอนย้ายจากมาร์ท (BUILD 228)
   if (!w1PnOn()) return [];
   const job = J.job, items = w1Items(J), P = J.pn || {};
   const out = ls => { const t = ls.filter(l => l.src !== undefined); return !t.length || t.some(l => l.src === w1DW()); };   // ใบขอโอน/ใบโอน = ของออกจากคลังนี้ (ข้อ 5)
@@ -15749,6 +15784,8 @@ function w1PnSlots(J) {
     if (!out(job.lines)) return [];
     const nmOf = pid => { const it = items.find(x => x.pid === pid); return it ? it.p.name : ''; };
     return w1PkSum(J).filter(x => x.pids.size > x.extra).map(x => { const none = x.who === PK_NONE, n = x.pids.size - x.extra, own = x.bases.has(x.who);
+      if (x.who === PK_C4) return { k:'w:' + PK_C4, title:PK_C4, sub:`${fmtN(n)} รายการ · ใส่ชื่อคนที่จัดเศษมาจาก C4`, def:[], em:'',   // ใส่ชื่อเอง (BUILD 228 · ผู้ใช้ "w4testเศษc4ใช้ขด้วย")
+        n, bills:'', doc:job.key, shop:PK_C4, items:[...x.pids].map(nmOf).filter(Boolean) };
       return { k:'w:' + x.who, title:none ? PN_NONE : x.who, sub:`${fmtN(n)} รายการ${own || none ? '' : ' · แทน ' + [...x.bases].join(', ')}`, def:none ? [] : [x.who], em:own ? 'ตามไฟล์' : '',
                n, bills:'', doc:job.key, shop:none ? PN_NONE : x.who, items:none ? [...x.pids].map(nmOf).filter(Boolean) : null }; });
   }
@@ -15779,17 +15816,17 @@ function w1PnSlots(J) {
 const w1PnMulti = J => !!J.job.docs && J.job.docs.filter(d => { const ls = J.job.lines.filter(l => l.ref === d.doc), t = ls.filter(l => l.src !== undefined);
   return ls.length && (!t.length || t.some(l => l.src === w1DW())); }).length > 1;
 /** ชื่อในช่อง (ยังไม่เคยแตะ = ชื่อตั้งต้น) */
-const w1PnGet = (J, sl) => { const s = (J.pn || {}).s || {}; return s[sl.k] ? s[sl.k] : sl.def.slice(); };
+const w1PnGet = (J, sl) => { const s = (J.pn || {}).s || {}; return s[sl.k] ? s[sl.k].filter(x => x !== PK_C4) : sl.def.slice(); };   // "เศษ C4" ไม่ใช่ชื่อคน (BUILD 228)
 let PNG = null;                                                 // { J, open:ช่องที่เปิดรายชื่ออยู่, q }
 /** ขั้นก่อนยืนยัน (หลังตรวจของขาด) — ใส่คนจัดของครบทุกช่องถึงไปต่อ (ข้อ 1) */
 async function w1PnGate(J) {
-  if (!w1PnOn()) return true;
+  if (!J.x4 && !w1PnOn()) return true;
   if (!J.pn) { const P = (W1S().done[J.job.key] || {}).pn; J.pn = P ? JSON.parse(JSON.stringify(P)) : { mode:w1PnMode0(), s:{} }; }   // เช็คซ้ำ = ชื่อครั้งก่อน
   J.pn.s ||= {}; J.pn.mode ||= w1PnMode0();
   if (!w1PnSlots(J).length) return true;
   if (!STAFF_LIST.length && CHECKER) loadStaff();
   PNG = { J, open:'', q:'' };
-  const pr = askBox({ title:'บันทึกคนจัดของ', wide:true, ok:w1PkOn() ? 'ไปต่อ' : '✓ ปิดงาน', cancel:'กลับไปก่อน', body:'<div id="pnWrap"></div>' });   // W4-Test ต่อด้วยให้คะแนน
+  const pr = askBox({ title:'บันทึกคนจัดของ', wide:true, ok:J.x4 ? J.x4.ok : w1PkOn() ? 'ไปต่อ' : '✓ ปิดงาน', cancel:'กลับไปก่อน', body:'<div id="pnWrap"></div>' });   // W4-Test ต่อด้วยให้คะแนน
   w1PnDraw();
   const ok = await pr;
   PNG = null; save();
@@ -15797,17 +15834,17 @@ async function w1PnGate(J) {
   const S = w1PnSlots(J);
   S.forEach(sl => { J.pn.s[sl.k] = w1PnGet(J, sl); });
   if (!S.every(sl => J.pn.s[sl.k].length)) { toast('ใส่ชื่อคนจัดให้ครบทุกช่องก่อน', 'warning'); return false; }
-  const R = W1S().pnRecent ||= [];                               // ใช้ล่าสุดในเครื่องนี้
+  const R = pnRecS(J).pnRecent ||= [];                               // ใช้ล่าสุดในเครื่องนี้
   [...new Set(S.flatMap(sl => J.pn.s[sl.k]))].reverse().forEach(v => { const i = R.indexOf(v); if (i >= 0) R.splice(i, 1); R.unshift(v); });
   R.length = Math.min(R.length, 12); save();
   return true;
 }
 function w1PnDraw() {
   if (!PNG || !$('pnWrap')) return;
-  const J = PNG.J, S = w1PnSlots(J), multi = w1PnMulti(J), truck = J.job.kind === 'truck';
-  let html = `<div class="rv-sum">${esc(J.job.key)}${J.job.docs ? '' : ' · ' + esc(J.job.title || J.job.store || '')}</div>
-    <div class="rv-hint">ใส่ชื่อคนที่จัดของ ช่องละ 1–${PN_MAX} ชื่อ${J.job.kind === 'batch' ? ' · ชื่อตั้งต้นตามใบจัด เปลี่ยน/เพิ่มได้' : w1PkOn() && J.pn.mode === 'who' ? ' · ชื่อตั้งต้นตามไฟล์แบ่งทีม W4 เปลี่ยน/เพิ่มได้' : ''}</div>`;
-  const md = w1PkOn() ? [['who', 'ตามคนจัด', 'ช่องละคนตามไฟล์'], ['all', truck ? 'ทั้งคัน' : multi ? 'ทั้งงาน' : `ทั้ง${J.job.typeLabel}`, 'ชื่อชุดเดียว']].concat(multi ? [['doc', 'แยกต่อบิล', 'ใส่ชื่อทีละบิล']] : [])   // W4-Test (BUILD 223)
+  const J = PNG.J, S = w1PnSlots(J), x4 = J.x4, multi = !x4 && w1PnMulti(J), truck = J.job.kind === 'truck', pk = !x4 && w1PkOn();
+  let html = `<div class="rv-sum">${esc(J.job.key)}${x4 || J.job.docs ? '' : ' · ' + esc(J.job.title || J.job.store || '')}</div>
+    <div class="rv-hint">ใส่ชื่อคนที่จัดของ ช่องละ 1–${PN_MAX} ชื่อ${x4 ? x4.hint : J.job.kind === 'batch' ? ' · ชื่อตั้งต้นตามใบจัด เปลี่ยน/เพิ่มได้' : pk && J.pn.mode === 'who' ? ' · ชื่อตั้งต้นตามไฟล์แบ่งทีม W4 เปลี่ยน/เพิ่มได้' : ''}</div>`;
+  const md = x4 ? x4.modes : pk ? [['who', 'ตามคนจัด', 'ช่องละคนตามไฟล์'], ['all', truck ? 'ทั้งคัน' : multi ? 'ทั้งงาน' : `ทั้ง${J.job.typeLabel}`, 'ชื่อชุดเดียว']].concat(multi ? [['doc', 'แยกต่อบิล', 'ใส่ชื่อทีละบิล']] : [])   // W4-Test (BUILD 223)
     : multi ? [['all', truck ? 'จัดคนเดียวทั้งคัน' : 'ชุดเดียวทั้งงาน', 'ชื่อชุดเดียวทุกบิล'], ['doc', 'แยกต่อบิล', 'ใส่ชื่อทีละบิล']] : [];
   if (md.length) html += `<div class="pn-seg${md.length > 2 ? ' n3' : ''}">${md.map(([m, t, s]) =>
     `<button type="button" class="${J.pn.mode === m ? 'on' : ''}" onclick="w1PnMode('${m}')">${t}<small>${s}</small></button>`).join('')}</div>`;
@@ -15833,7 +15870,7 @@ function w1PnDraw() {
   const done = S.filter(sl => w1PnGet(J, sl).length).length;
   $('askOk').disabled = done < S.length;
   $('askN').hidden = false;
-  $('askN').innerHTML = done < S.length ? `ใส่ชื่อแล้ว <b>${fmtN(done)}/${fmtN(S.length)}</b> ช่อง — ครบทุกช่องถึง${w1PkOn() ? 'ไปต่อ' : 'ปิดงาน'}ได้`
+  $('askN').innerHTML = done < S.length ? `ใส่ชื่อแล้ว <b>${fmtN(done)}/${fmtN(S.length)}</b> ช่อง — ครบทุกช่องถึง${x4 ? 'ยืนยัน' : pk ? 'ไปต่อ' : 'ปิดงาน'}ได้`
                                         : `<span class="txt-success">✓ ใส่ชื่อครบ ${fmtN(S.length)} ช่องแล้ว</span>`;
 }
 const pnSlotOf = b => { const k = b.closest('.pn-blk').dataset.k; return PNG && w1PnSlots(PNG.J).find(s => s.k === k); };
@@ -15850,13 +15887,17 @@ function w1PnQ(el) { if (!PNG) return; PNG.q = el.value; w1PnList(); }
 /** รายชื่อให้เลือก: ใช้ล่าสุดในเครื่องนี้ → คนจัดในไฟล์แบ่งทีม (W1) → พนักงานคลังและขนส่งของคลังนี้ · พิมพ์ชื่อที่ไม่มีได้ (ข้อ 2) */
 function w1PnOpts() {
   const out = [], seen = new Set(), add = (sec, v, sub) => { if (!v || seen.has(v)) return; seen.add(v); out.push({ sec, v, sub:sub || '' }); };
-  const st = (STAFF_LIST || []).filter(s => s.wh === w1DW() && /คลัง/.test(s.dept || ''));   // W4-Test = คลัง W4
+  const x4 = PNG && PNG.J.x4, wh = x4 ? WAREHOUSE : w1DW(), w4 = wh === 'W4';
+  const st = (STAFF_LIST || []).filter(s => s.wh === wh && /คลัง/.test(s.dept || ''));   // W4-Test = คลัง W4
   const subOf = v => { const s = (STAFF_LIST || []).find(x => pnLabelOf(x) === v); return s && s.full && s.full !== v ? s.full : ''; };
-  (W1S().pnRecent || []).forEach(v => add('ใช้ล่าสุดในเครื่องนี้', v, subOf(v)));
-  if (W1C().batch) [...new Set(Object.values(W1D.pkr || {}).map(x => String(x.who || '').trim()).filter(Boolean))]
+  (pnRecS(PNG && PNG.J).pnRecent || []).filter(v => v !== PK_C4).forEach(v => add('ใช้ล่าสุดในเครื่องนี้', v, subOf(v)));
+  if (!w4 && W1C().batch) [...new Set(Object.values(W1D.pkr || {}).map(x => String(x.who || '').trim()).filter(Boolean))]
     .map(w => [pnLabel(w), w]).sort((a, b) => a[0].localeCompare(b[0], 'th')).forEach(([v, w]) => add(`คนจัดในไฟล์แบ่งทีม ${W1WH}`, v, w !== v ? w : subOf(v)));
-  if (w1PkOn()) { w1PkTeams().forEach(t => add('คนจัดในไฟล์แบ่งทีม W4', t.name, 'ทีม ' + t.code)); add('คนจัดในไฟล์แบ่งทีม W4', PK_C4, 'ใบเศษ จัดที่ C4'); }   // BUILD 223
-  st.map(s => [pnLabelOf(s), s.full]).sort((a, b) => a[0].localeCompare(b[0], 'th')).forEach(([v, f]) => add(`พนักงานคลังและขนส่ง ${w1DW()}`, v, f !== v ? f : ''));
+  // ช่องของจาก C4 — คนจัดน่าจะอยู่คลัง C4 ขึ้นก่อน (BUILD 228)
+  if (PNG && (PNG.open === 'c4' || PNG.open === 'w:' + PK_C4)) (STAFF_LIST || []).filter(s => s.wh === 'C4').map(s => [pnLabelOf(s), s.full]).sort((a, b) => a[0].localeCompare(b[0], 'th'))
+    .forEach(([v, f]) => add('พนักงานคลัง C4', v, f !== v ? f : ''));
+  if (w4) w1PkTeams().forEach(t => add('คนจัดในไฟล์แบ่งทีม W4', t.name, 'ทีม ' + t.code));   // BUILD 223 · W4 จริง + ไม่มี "เศษ C4" ให้เลือก (BUILD 228 ต้องเป็นชื่อคน)
+  st.map(s => [pnLabelOf(s), s.full]).sort((a, b) => a[0].localeCompare(b[0], 'th')).forEach(([v, f]) => add(`พนักงานคลังและขนส่ง ${wh}`, v, f !== v ? f : ''));
   return out;
 }
 function w1PnList() {
@@ -15888,7 +15929,7 @@ function w1PnPick(b) {
 function w1PnRowFn(J) {
   if (w1PkOn()) return null;                                     // W4-Test ลงคอลัมน์ ผู้จัด (w1PkRes · BUILD 223)
   const S = w1PnSlots(J); if (!S.length) return null;
-  const has = new Set(S.map(s => s.k)), txt = k => has.has(k) ? w1PnGet(J, S.find(s => s.k === k)).join(' · ') : '';
+  const has = new Set(S.map(s => s.k)), txt = k => has.has(k) ? w1PnGet(J, S.find(s => s.k === k)).join(W1WH === 'W4' ? ' + ' : ' · ') : '';
   if (J.job.kind === 'batch') return (it, l) => { const pk = (W1D.pkr || {})[w1Norm(l.name || it.p.name)] || {}; return txt('p:' + String(pk.who || '').trim()); };
   if (has.has('all')) { const refs = J.job.docs ? new Set(J.job.docs.map(d => d.doc).filter(doc => w1PnDocOk(J, doc))) : null;
     return (it, l) => !refs || refs.has(l.ref) ? txt('all') : ''; }
@@ -15913,6 +15954,142 @@ function w1PnDoneHtml(L) {
   return kv('คนจัด', esc(L.pnMode || `${fmtN(v.length)} ช่อง`)) + v.map(([t, n, c]) => kv(esc(t), esc(n) + (c ? ` <small class="txt-warning">(เปลี่ยนจาก ${esc(c)})</small>` : ''))).join('');
 }
 
+/* ═══ W4 บันทึกคนจัดของก่อนปิดงาน (BUILD 228) ═══
+   ผู้ใช้ 22/12 "w4 บันทึกคนจัดแบบw1ได้มั้ย ถ้าได้ตอบเราก่อนว่าเป็นแบบไหน" → ผมเสนอแบบ → ผู้ใช้ตอบ "1.ข 2.ข w4testเศษc4ใช้ขด้วย"
+     1 ข ยืนยันเพิ่มก็ถามทุกครั้ง ขึ้นชื่อเดิมให้ (ในเครื่อง state.pn4 · ไม่มี = คอลัมน์ ผู้จัด ในชีต ยืนยันเช็ค ที่เครื่องอื่นลงไว้ CONF.who)
+     2 ข ของที่ยกจาก C4 ใส่ชื่อคนจัดเองตอนยืนยันใบโอน (ไม่มีชื่อตั้งต้น ถามใหม่ทุกครั้ง) · W4-Test ช่อง เศษ C4 ก็ต้องใส่ชื่อคน
+   กล่องเดียวกับ W1 (PNG / w1Pn*) — J.x4 = { ok, hint, modes, slots(P) } แทนงานชุด W1
+     เช็คตามทีม  ช่องเดียว ชื่อทีมในไฟล์แบ่งทีม · มีใบส่ง ≥ 2 = สลับแยกต่อบิลได้ (ใบช่องทางอื่นรวมช่องเดียว)
+     เช็คตามร้าน ช่องละคนจัดตามไฟล์แบ่งทีมของสินค้า · สลับเป็นชุดเดียวทั้งใบได้
+     โอนย้ายจากมาร์ท ช่อง ของที่ยกจาก C4 + ทีมที่ยิงเพิ่มหลังปิดงาน (ยืนยันใบโอนลง ยืนยันเพิ่ม ให้ด้วย)
+   ปิดงานทีมที่มีของยกจาก C4 ในเครื่องนี้ที่ยังไม่ได้ลงชีต = มีช่อง C4 ด้วย (ของโอนใช้ก่อน — ลำดับเดียวกับ markSent)
+   ลงชีต: ยืนยันเช็ค คอลัมน์ ผู้จัด ("คิง + ก้อง") + ชีต คนจัดของ ไฟล์ Check out W4 (คลัง W4) · ไม่ต้อง Deploy */
+const pnRecS = J => J && J.x4 ? W1S('W4') : W1S();                 // ชื่อที่ใช้ล่าสุดในเครื่องนี้ — W4 ใช้ชุดเดียวกับแท็บ ใบขอโอนย้าย/ใบโอนย้าย
+const pn4On = () => SRC === 'real' && WAREHOUSE === 'W4';
+const pn4TeamP = p => { const t = teamOf(teamKeyOf(p)), c = String(t.code).trim(); return /^\d+$/.test(c) ? { code:c, name:t.name } : { code:'-', name:'' }; };
+const pn4N = ls => new Set(ls.map(l => l.pid)).size, pn4B = ls => new Set(ls.map(l => l.ref)).size;
+const pn4Nm = ls => [...new Set(ls.map(l => l.name))];
+/** ชื่อที่ลงชีตไว้แล้วของบรรทัดพวกนี้ (ใบจอง × สินค้า) — ค่าที่พบมากสุด */
+function pn4Prior(ls) {
+  const W = CONF.who; if (!W || W.key !== confK() || !W.rows.length) return [];
+  if (!W.m || W.ver !== ORDERS.ver) { W.ver = ORDERS.ver; W.m = {}; W.rows.forEach(([ref, code, who]) => { const h = byCode[code]; if (h) W.m[ref + '|' + h.p.id] = who; }); }
+  const cnt = {}; new Set(ls.map(l => l.ref + '|' + l.pid)).forEach(k => { const w = W.m[k]; if (w) cnt[w] = (cnt[w] || 0) + 1; });
+  const w = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+  return w ? w.split(' + ').map(x => x.trim()).filter(x => x && x !== PK_C4).slice(0, PN_MAX) : [];
+}
+/** ของโอนจาก C4 ที่ยังไม่ลงชีต ไปลงบรรทัดไหนกี่ชิ้น — ลำดับเดียวกับ markSent (ใช้ของโอนก่อน) */
+function pn4C4(c, rnd, onlyConf) {
+  const left = {}, m = new Map();
+  c.all.forEach(r => r.detail.forEach(d => {
+    if (onlyConf && !d.conf) return;
+    let ea = 0;
+    for (const t in d.from || {}) { const k = r.product.id + '#' + t; if (!(k in left)) left[k] = tLeft(r.product.id, rnd, t);
+      const x = Math.min(left[k], d.from[t]); left[k] -= x; ea += x; }
+    if (ea > 0) m.set(d, ea);
+  }));
+  return m;
+}
+/** แถวนี้เป็นของคนจัดทีม / ของยกจาก C4 (หรือทั้งคู่) · ของครบจากใบโอนที่ลงชีตไปแล้วทั้งบรรทัด = ไม่ใช่ทั้งคู่ (ชื่ออยู่ในแถว โอนจาก C4) */
+function pn4Split(d, C4) {
+  const want = d.giveEA - (d.conf || d.part ? d.confGiven : 0), c4 = C4.get(d) || 0;
+  return { team:want > c4 || (want <= 0 && !(d.part && d.giveEA >= d.line.needEA)), c4:c4 > 0 };
+}
+const pn4Info = x => ({ ref:x.l.ref, store:x.l.store, sc:x.l.storeCode, ck:chanOf(x.l.ref).key, pid:x.p.id, name:x.p.name });
+const pn4C4Slot = (nm, doc) => ({ k:'c4', title:'ของที่ยกจาก C4', sub:`${fmtN(nm.length)} รายการ · ใส่ชื่อคนที่จัดมาจาก C4`, def:[], em:'', n:nm.length, bills:'', doc, shop:'ยกจาก C4', items:nm });
+const pn4TSlot = (t, ls, doc, sub) => ({ k:'t:' + t.code, title:t.name || PN_NONE, sub:sub || `${fmtN(pn4N(ls))} รายการ`, def:t.name ? [t.name] : [], em:'ตามไฟล์',
+  n:pn4N(ls), bills:pn4B(ls), doc, shop:t.name || PN_NONE, items:t.name ? null : pn4Nm(ls) });
+/** ชื่อที่เคยใส่ของงานนี้ (วันนี้ เครื่องนี้) ไม่มี = ตั้งจากชีต · set(P) ใส่ชื่อเดิมต่อช่อง */
+function pn4State(key, mode, set) {
+  const S = state.pn4 ||= {};
+  if (!S[key]) { const P = S[key] = { mode, s:{} }; set(P); }
+  return S[key];
+}
+const pn4Put = (P, k, ls, def) => { const v = pn4Prior(ls); if (v.length && v.join() !== def.join()) P.s[k] = v; };
+/** งานเช็คตามทีม */
+function pn4Job(job, c, rows, more) {
+  if (!pn4On()) return null;
+  const C4 = pn4C4(c, job.round), T = [], X = [];
+  rows.forEach(r => { const x = PN4_ROW.get(r); if (!x) return; const w = pn4Split(x.d, C4), i = pn4Info(x); if (w.team) T.push(i); if (w.c4) X.push(i); });
+  if (!T.length && !X.length) return null;
+  const code = String(job.team.code).trim(), def = /^\d+$/.test(code) ? [job.team.name] : [], head = `เช็คตามทีม · ทีม ${job.team.name} · ${rndTxt(job.round)}${chanSfx()}`;
+  const bk = [...new Set(T.filter(l => l.ck === 'BK').map(l => l.ref))].sort(), multi = bk.length > 1, isBk = new Set(bk);
+  const byRef = ref => T.filter(l => l.ref === ref), rest = T.filter(l => !isBk.has(l.ref));
+  const slots = P => {
+    const out = [];
+    if (T.length && P.mode === 'doc' && (bk.length || P.s.rest)) {   // ยืนยันเพิ่มเหลือบิลเดียว = ยังขึ้นชื่อเดิมของบิลนั้น
+      bk.forEach(ref => { const ls = byRef(ref), v = vehicleOf(ls[0].sc, job.round);
+        out.push({ k:'d:' + ref, title:ls[0].store, sub:`${ref}${v ? ' · 🚚' + fmtPlate(v) : ''} · ${fmtN(pn4N(ls))} รายการ`, def, em:'ตามไฟล์', n:pn4N(ls), bills:1, doc:ref, shop:ls[0].store }); });
+      if (rest.length) { const cn = [...new Set(rest.map(l => l.ck))].sort((a, b) => chanRank(a) - chanRank(b)).map(k => CHAN_NAME[k] || k).join('+');
+        out.push({ k:'rest', title:`${cn} ทั้งหมด`, sub:`${fmtN(pn4B(rest))} ใบ · ${fmtN(pn4N(rest))} รายการ`, def, em:'ตามไฟล์', n:pn4N(rest), bills:pn4B(rest), doc:head, shop:cn }); }
+    } else if (T.length) out.push({ k:'all', title:`ทีม ${job.team.name}`, sub:`${fmtN(pn4B(T))} ใบ · ${fmtN(pn4N(T))} รายการ`, def, em:'ตามไฟล์', n:pn4N(T), bills:pn4B(T), doc:head, shop:`ทีม ${job.team.name}` });
+    if (X.length) out.push(pn4C4Slot(pn4Nm(X), head));
+    return out;
+  };
+  const pn = pn4State(`T|${job.key}|${curTag()}`, 'all', P => {
+    if (!T.length) return;
+    pn4Put(P, 'all', T, def);
+    if (multi) { bk.forEach(ref => pn4Put(P, 'd:' + ref, byRef(ref), def)); if (rest.length) pn4Put(P, 'rest', rest, def);
+      if (new Set(bk.map(ref => (pn4Prior(byRef(ref)).join() || def.join()))).size > 1) P.mode = 'doc'; }   // เครื่องอื่นใส่ไว้คนละชื่อต่อบิล
+  });
+  const J = { pn, job:{ key:head, kind:'w4' }, x4:{ slots, ok:more ? '✓ ยืนยันเพิ่ม' : '✓ ปิดงาน',
+    hint:(!T.length ? '' : more ? ' · ขึ้นชื่อที่ใส่ไว้ตอนปิดงานให้แล้ว เปลี่ยน/เพิ่มได้' : ' · ชื่อตั้งต้นตามไฟล์แบ่งทีม W4 เปลี่ยน/เพิ่มได้') + (X.length ? ' · ของที่ยกจาก C4 ใส่ชื่อเองทุกครั้ง' : ''),
+    modes:multi ? [['all', 'ชุดเดียวทั้งงาน', 'ชื่อชุดเดียวทุกใบ'], ['doc', 'แยกต่อบิล', `ใบส่ง ${fmtN(bk.length)} บิล`]] : [] } };
+  J.whoOf = r => { const x = PN4_ROW.get(r); if (!x) return null;
+    const w = pn4Split(x.d, C4), S = slots(J.pn), g = k => { const sl = S.find(z => z.k === k); return sl ? w1PnGet(J, sl) : []; };
+    return [...new Set([...(w.team ? g(S.some(z => z.k === 'all') ? 'all' : isBk.has(x.l.ref) ? 'd:' + x.l.ref : 'rest') : []), ...(w.c4 ? g('c4') : [])])]; };
+  return J;
+}
+/** การ์ดเช็คตามร้าน (ใบจอง / เซล / ออนไลน์) */
+function pn4Store(s) {
+  if (!pn4On() || !s) return null;
+  const T = withFinal(s.lines.map(l => l.lid), () => s.skus.flatMap(k => storeAlloc(s, k).lines.filter(x => !x.locked && (!x.closed || x.add > 0))
+    .map(x => Object.assign(pn4Info({ l:x.l, p:k.product }), { t:pn4TeamP(k.product), more:x.closed }))));
+  if (!T.length) return null;
+  const G = new Map(); T.forEach(l => { if (!G.has(l.t.code)) G.set(l.t.code, []); G.get(l.t.code).push(l); });
+  const ks = [...G.keys()].sort((a, b) => (a === '-') - (b === '-') || +a - +b), more = T.every(l => l.more), head = `เช็คตามร้าน · ${s.name}${s.ref ? ' · ' + s.ref : ''}`;
+  const slots = P => P.mode === 'all' && ks.length > 1
+    ? [{ k:'all', title:s.group ? s.name : 'ทั้งใบ', sub:`${fmtN(pn4B(T))} ใบ · ${fmtN(pn4N(T))} รายการ`, def:[], em:'', n:pn4N(T), bills:pn4B(T), doc:s.ref || head, shop:s.name }]
+    : ks.map(k => pn4TSlot(G.get(k)[0].t, G.get(k), s.ref || head));
+  const pn = pn4State('S|' + s.code, 'who', P => ks.forEach(k => { const t = G.get(k)[0].t; pn4Put(P, 't:' + k, G.get(k), t.name ? [t.name] : []); }));
+  const J = { pn, more, job:{ key:head, kind:'w4' }, x4:{ slots, ok:more ? '✓ ยืนยันเพิ่ม' : s.group ? `✓ ยืนยันปิด ${s.name}` : '✓ ยืนยันปิดใบจองนี้',
+    hint:more ? ' · ขึ้นชื่อที่ใส่ไว้ให้แล้ว เปลี่ยน/เพิ่มได้' : ' · ชื่อตั้งต้นตามไฟล์แบ่งทีม W4 เปลี่ยน/เพิ่มได้',
+    modes:ks.length > 1 ? [['who', 'ตามคนจัด', 'ช่องละคนตามไฟล์'], ['all', s.group ? 'ชุดเดียวทั้งการ์ด' : 'ชุดเดียวทั้งใบ', 'ชื่อชุดเดียว']] : [] } };
+  J.whoOf = p => { const S = slots(J.pn), sl = S.find(z => z.k === 'all') || S.find(z => z.k === 't:' + pn4TeamP(p).code); return sl ? w1PnGet(J, sl) : []; };
+  return J;
+}
+/** โอนย้ายจากมาร์ท (ยืนยันใบโอน) */
+function pn4Trans(B) {
+  if (!pn4On()) return null;
+  const nm = new Set(B.slip.rows.map(r => r['สินค้า'])), T = new Map(), M = new Map();
+  B.adds.forEach(a => { const C4 = pn4C4(a.c, a.j.round, true);
+    a.part.rows.forEach(r => nm.add(r['สินค้า']));
+    a.rows.forEach(r => { const x = PN4_ROW.get(r); if (!x) return; const w = pn4Split(x.d, C4), i = pn4Info(x), t = pn4TeamP(x.p);
+      M.set(r, { w, k:'t:' + t.code }); if (w.c4) nm.add(x.p.name);
+      if (w.team) { if (!T.has(t.code)) T.set(t.code, { t, ls:[] }); T.get(t.code).ls.push(i); } }); });
+  if (!nm.size && !T.size) return null;
+  const head = `โอนย้ายจากมาร์ท · ${rndTxt(curRnd())}${chanSfx()}`, ts = [...T.values()].sort((a, b) => +a.t.code - +b.t.code);
+  const slots = () => [...(nm.size ? [pn4C4Slot([...nm], head)] : []), ...ts.map(x => pn4TSlot(x.t, x.ls, head, `${fmtN(pn4N(x.ls))} รายการ · ยิงเพิ่มหลังปิดงาน`))];
+  const pn = pn4State(`X|${curRnd()}|${curTag()}`, 'x', () => {});
+  ts.forEach(x => { const k = 't:' + x.t.code; if (!pn.s[k]) pn4Put(pn, k, x.ls, x.t.name ? [x.t.name] : []); });
+  const J = { pn, job:{ key:head, kind:'w4' }, x4:{ slots, ok:'✓ ยืนยันใบโอน', hint:' · ของที่ยกจาก C4 ใส่ชื่อเองทุกครั้ง', modes:[] } };
+  const g = k => { const sl = slots().find(z => z.k === k); return sl ? w1PnGet(J, sl) : []; };
+  J.c4 = () => g('c4');
+  J.whoOf = r => { const x = M.get(r); return x ? [...new Set([...(x.w.team ? g(x.k) : []), ...(x.w.c4 ? g('c4') : [])])] : null; };
+  return J;
+}
+const pn4Gate = J => J && w1PnSlots(J).length ? w1PnGate(J) : Promise.resolve(true);
+/** ชีต คนจัดของ (แถวละช่อง) — หลังแถว ยืนยันเช็ค เข้าคิวแล้ว · ช่อง C4 ไม่จำชื่อไว้ (ใส่ใหม่ทุกครั้ง) */
+function pn4Send(J, meta, more) {
+  if (!J) return;
+  const tm = w1Hm(), code = Date.now().toString(36), md = k => k === 'c4' ? 'ยกจาก C4' : k.startsWith('d:') ? 'ต่อบิล' : k.startsWith('t:') ? 'ตามคนจัด' : 'ทั้งงาน';
+  const rows = w1PnSlots(J).map(sl => { const v = w1PnGet(J, sl);
+    return { 'วันที่':thaiDate(TODAY), 'เวลา':tm, 'คลัง':WAREHOUSE, 'งาน':J.job.key, 'กลุ่มที่เช็ค':meta.team, 'แบบ':md(sl.k) + (more ? ' · ยืนยันเพิ่ม' : ''), 'เลขที่':sl.doc, 'ร้าน / ช่อง':sl.shop,
+      'คนจัด 1':v[0] || '', 'คนจัด 2':v[1] || '', 'คนจัด 3':v[2] || '', 'ตามใบจัด':sl.def.join(', '), 'บิล':sl.bills, 'รายการ':sl.n,
+      'ผู้เช็ค':CHECKER, 'เครื่อง':DEVICE, 'รหัสกด':code }; });
+  if (rows.length) queueRows(rows, Object.assign({ what:'คนจัดของ' }, meta), SHEET_PN, true);
+  delete J.pn.s.c4; save();
+}
+
 function w1SheetRows(J) {
   const rows = [], day = thaiDate(todayISO()), at = day + ' ' + w1Hm(), grp = w1Group(J.job), pk = w1PkOn(), pn = w1PnRowFn(J), pz = pk ? w1PkRes(J) : null;
   w1Items(J).forEach(it => {
@@ -15928,7 +16105,7 @@ function w1SheetRows(J) {
         'รหัสเซล':l.slmn || '', 'ผู้เช็ค':CHECKER, 'เวลาเช็ค':at, '%ที่แบ่ง':'-', 'AVG ที่เคยซื้อ':'', 'กลุ่มที่เช็ค':grp });
       if (l.src !== undefined) Object.assign(rows[rows.length - 1], { 'ต้นทาง':l.src, 'ปลายทาง':l.dst });   // ขอโอนย้าย (BUILD 156) — ชีตมีหัวเมื่อไหร่ลงเมื่อนั้น
       if (pk) rows[rows.length - 1]['ผู้จัด'] = pz.of(it, l).join(' + ');   // W4-Test (BUILD 220 · ชื่อจากกล่องคนจัด 223)
-      if (pn) rows[rows.length - 1]['คนจัด'] = pn(it, l);         // W1–W3 คนจัดของ (BUILD 222)
+      if (pn) rows[rows.length - 1][W1WH === 'W4' ? 'ผู้จัด' : 'คนจัด'] = pn(it, l);         // W1–W3 คนจัดของ (BUILD 222)
     });
   });
   return rows;
