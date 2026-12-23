@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Rattana HR Chat v2.9</title>
+<title>Rattana HR Chat v2.10</title>
 <meta name="theme-color" content="#011e3e">
 <meta property="og:title" content="Rattana HR Chat">
 <meta property="og:image" content="https://rattanaphaiboon.github.io/app/hr-chat-icon-512.png">
@@ -319,14 +319,14 @@ body.dark .row.note .bub{background:#3a3315;color:#f3e3a0;border-color:#8a7330}
     <div id="gbtn"></div>
     <div class="login-err" id="loginErr"></div>
     <a class="btn btn-outline btn-sm" href="?demo=1">ลองใช้โหมดทดลอง (ข้อมูลสมมติ)</a>
-    <div class="muted" style="font-size:11px">Rattana HR Chat v2.9</div>
+    <div class="muted" style="font-size:11px">Rattana HR Chat v2.10</div>
   </div>
 </div>
 
 <!-- ───── แอป ───── -->
 <div id="app" class="hidden">
   <header>
-    <span class="app-ic"><img src="hr-chat-icon-192.png" alt=""></span><div class="logo-text">RATTANA <span>HR CHAT</span><span class="ver">v2.9</span></div>
+    <span class="app-ic"><img src="hr-chat-icon-192.png" alt=""></span><div class="logo-text">RATTANA <span>HR CHAT</span><span class="ver">v2.10</span></div>
     <div class="h-sp"></div>
     <span class="user-chip" id="userChip"></span>
     <button class="icon-btn" id="bellBtn" onclick="toggleBell()" title="เสียง + แจ้งเตือนข้อความใหม่">🔕<span class="hub-txt"> เตือน</span></button>
@@ -451,7 +451,7 @@ body.dark .row.note .bub{background:#3a3315;color:#f3e3a0;border-color:#8a7330}
       <div class="page" id="setBody"></div>
     </section>
   </div>
-  <footer class="app-foot">Rattana HR Chat v2.9</footer>
+  <footer class="app-foot">Rattana HR Chat v2.10</footer>
 </div>
 
 <!-- modal ข้อความสำเร็จรูป -->
@@ -496,14 +496,14 @@ body.dark .row.note .bub{background:#3a3315;color:#f3e3a0;border-color:#8a7330}
 
 <script>
 // ═════════ ตั้งค่าการเชื่อมต่อ (ใส่หลังสร้างโปรเจกต์ Supabase) ═════════
-const APP_VER = '2.9';
+const APP_VER = '2.10';
 const CFG = {
   sbUrl: 'https://hjqigiycbyvhkitkgnzk.supabase.co',
   sbKey: 'sb_publishable_KjxA2Q36egibhe6IigTOnQ_4bvywXhh',          // publishable / anon key (เปิดเผยได้ — RLS ป้องกันอยู่)
   googleClientId: '615875645128-gasjjvkt6lu8g449cbnhl40k1pu25r0b.apps.googleusercontent.com',
 };
 const PAGE = 120;
-const SYNC_MS = 15 * 60e3;       // รีเฟรชรายการ/แชทที่เปิด (นอกเหนือจาก realtime)
+const SYNC_MS = 60e3;       // รีเฟรชรายการ/แชทที่เปิด (นอกเหนือจาก realtime)
 const DASH_MS = 10 * 60e3;
 const DEMO = new URLSearchParams(location.search).has('demo') || !CFG.sbUrl || !CFG.sbKey;
 
@@ -675,7 +675,10 @@ const API = {
     if (error) throw error; return data.map((d) => d.signedUrl);
   },
   subscribeChats(onRow) {
-    sb.channel('chats').on('postgres_changes', { event: '*', schema: 'public', table: 'chats' }, (p) => p.new?.id && onRow(p.new)).subscribe();
+    sb.channel('chats').on('postgres_changes', { event: '*', schema: 'public', table: 'chats' }, (p) => p.new?.id && onRow(p.new)).subscribe((st) => {
+      if (st === 'SUBSCRIBED') { S.live = true; if (S.liveLost) { S.liveLost = false; backgroundSync(); } }
+      else { S.live = false; S.liveLost = true; }                               // v2.10 หลุด → sync ทุกนาทีทำงานแทน
+    });
   },
   subscribeMessages(chatId, onRow) {
     if (S.chan) sb.removeChannel(S.chan);
@@ -1298,6 +1301,8 @@ async function doSend(payload, local) {
     const m = await api.send(id, payload);
     S.msgs = S.msgs.filter((x) => x.id !== tmp.id);
     if (S.cur === id) onMsgRow(m);
+    // v2.10 ตอบแล้วหายจากรอตอบทันที — ไม่รอ realtime (หน้าที่เปิดค้างนานอาจหลุด)
+    if (!DEMO) { upsertChat({ id, waiting_since: null, unread: 0, last_dir: 'out', last_msg_at: m?.created_at || tmp.created_at, last_preview: payload.text || local.text }); renderList(); if (S.cur === id) renderConvHead(); syncChats().catch((e) => console.warn(e)); }
     return true;
   } catch (e) {
     tmp._pending = false; tmp._failed = true; renderMsgs();
@@ -1669,6 +1674,26 @@ async function backgroundSync() {
   try { await syncChats(); if (S.cur) await catchUpMessages(); } catch (e) { console.warn(e); }
 }
 
+// v2.10 มีเวอร์ชันใหม่ → โหลดหน้าให้เองตอนไม่ได้ใช้งาน 1 นาที (ไม่ทำตอนกำลังพิมพ์/เลือกแชท/เปิดหน้าต่าง/หน้าตั้งค่า)
+let lastAct = Date.now(), newVer = '';
+const verNum = (v) => String(v).split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
+async function checkNewVer() {
+  try {
+    if (!newVer) {
+      const t = await (await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' })).text();
+      const v = (t.match(/const APP_VER = '([\d.]+)'/) || [])[1];
+      if (!v || verNum(v) <= verNum(APP_VER)) return;
+      newVer = v; setInterval(tryReload, 20e3);
+    }
+    tryReload();
+  } catch (e) { console.warn(e); }
+}
+function tryReload() {
+  if (Date.now() - lastAct < 60e3 || $('txt')?.value.trim() || S.noteMode || S.selMode || S.skippingAll || S.tab === 'set' || document.querySelector('.modal-overlay.show,.modal-overlay.open,.modal-overlay.active') || S.msgs.some((m) => m._pending || m._failed)) return;
+  try { if (sessionStorage.getItem('hrchat_reload') === newVer) return; sessionStorage.setItem('hrchat_reload', newVer); } catch { return; }
+  location.replace(location.pathname + '?v=' + newVer);
+}
+
 // ═════════ เข้าสู่ระบบ ═════════
 function showLogin(err) {
   $('app').classList.add('hidden'); $('login').classList.remove('hidden');
@@ -1715,9 +1740,10 @@ async function startApp() {
   const [f, t] = rangeDates(S.range); $('dFrom').value = f; $('dTo').value = t;
   document.querySelectorAll('[data-r]').forEach((b) => b.classList.toggle('on', b.dataset.r === S.range));
   setInterval(() => { renderList(); renderConvHead(); }, 60e3);                 // เวลารอเดินทุกนาที
-  setInterval(backgroundSync, SYNC_MS);
+  setInterval(() => { if (!document.hidden) backgroundSync(); }, SYNC_MS);     // v2.10 เดิม 15 นาที
+  if (!DEMO) { setInterval(checkNewVer, 5 * 60e3); ['pointerdown', 'keydown'].forEach((e) => document.addEventListener(e, () => { lastAct = Date.now(); }, true)); }
   setInterval(() => { if (S.tab === 'dash' && !document.hidden) loadDash(); }, DASH_MS);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastSync > 2 * 60e3) backgroundSync(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastSync > 15e3) backgroundSync(); });
 }
 
 // ═════════ เริ่มทำงาน (ไว้ท้ายสคริปต์ — กัน TDZ) ═════════
