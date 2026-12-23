@@ -3629,7 +3629,7 @@ let CHECKER = LSget('rattana_checker') || '';
 /* ที่อยู่ Apps Script — เก็บไว้ในเครื่อง ตั้งจากในแอปได้เลย (ปุ่ม "ตั้งค่าการบันทึก")
    เก็บใน localStorage ไม่ใช่ฝังในไฟล์ พออัปเดตไฟล์ใหม่ค่าที่ตั้งไว้จะไม่หาย */
 /* รุ่นของไฟล์ — ไว้ดูว่าที่เปิดอยู่เป็นไฟล์ล่าสุด หรือไฟล์เก่าที่ยังค้างในเครื่อง */
-const BUILD = '2026-12-23 · 231';
+const BUILD = '2026-12-23 · 232';
 const GAS_DEFAULT = 'https://script.google.com/macros/s/AKfycbyveXQsN0hK_nd5gUWZZUfDzztpdwxPhSrSITZ9-yZ41KT7bHbNLbTjZDNReKhtffcw/exec';
 let GAS_URL = LSget('rattana_gas_url') || GAS_DEFAULT;
 /* เปิดจากเครื่องทดสอบ (localhost) = ห้ามเขียนชีตจริง — ตอนเปิดหน้า แอปส่งคิวค้างขึ้นชีตทันที
@@ -12716,7 +12716,7 @@ function w1IndexMaster(recs) {
   Object.assign(W1M, { byId, byCode, byBk, n:Object.keys(byId).length, ver:W1M.ver + 1 });
   W1D.batchCache = {};
   const S = W1S(); let ch = false;
-  for (const k in S.jobs) ch = w1Canon(S.jobs[k]) || ch;
+  for (const k in S.jobs) { ch = w1Canon(S.jobs[k]) || ch; ch = w1FixUnit(S.jobs[k]) || ch; }
   if (ch) save();
 }
 /** งานในเครื่องที่ id สินค้ายังเป็นแบบเดิม (อิงใบจอง W4 / w1:บาร์โค้ด) → id ตามมาสเตอร์ · รายการที่ยิง/ยอด/นอกเอกสาร/หน่วยที่จำ ย้ายตาม · คืน true = เปลี่ยน */
@@ -12800,10 +12800,52 @@ function w1Find(code) {
   }
   return W1_BCX[w1bk(c)] || null;
 }
+/** หน่วยของบาร์โค้ดนี้ในสินค้า p (BUILD 232 · ผู้ใช้ส่งรูป 23/12 บิล DSW16912/00102 สั่ง 40 ชิ้น แอปขึ้น 40 ลัง "ทำไมหน่วยไม่ตรงกัน")
+ *  108SHOP 3แจ๋ว 1000ก. ชิ้น 8850002022225 · ลัง 08850002022225 ต่างกันแค่ 0 นำหน้า (มาสเตอร์มีแบบนี้ 133 ตัว) — เดิมเทียบแบบตัด 0 ทิ้ง
+ *  หน่วยใหญ่อยู่หน้าสุดเลยได้ลังเสมอ ทั้งบรรทัดในเอกสารและตอนยิง → ป้ายหน่วยในเอกสารก่อน · บาร์โค้ดตรงตัว · ค่อยตัด 0 */
+function w1UnitBy(p, code, label) {
+  const c = String(code ?? '').replace(/\s/g, ''), k = w1bk(c), us = p.units.filter(u => w1bk(u.code) === k);
+  if (us.length < 2) return us[0] || null;
+  const pu = label ? parseUnit(label) : null;
+  return (pu && !pu.guess && us.find(u => u.lv === pu.lv && u.qtyEA === pu.qtyEA)) || us.find(u => String(u.code) === c) || us[0];
+}
+/** งานที่เปิดไว้ก่อน BUILD 232 — บรรทัด/รายการที่ยิงของสินค้าแบบนี้ หน่วยผิดเป็นลัง → แก้ครั้งเดียวต่องาน
+ *  รายการที่ยิง: หน่วยของบาร์ที่ยิงจริง (e.bar) · แก้ยอดรวมหลังจากนั้น = ยอดปลายทางเดิม (คนเช็คนับเองแล้ว) */
+function w1FixUnit(J) {
+  if (!J || !J.job || !W1M.n || J.uv === 232) return false;
+  J.uv = 232;
+  const memo = {}, dual = pid => pid in memo ? memo[pid] : (memo[pid] = (p => p && new Set(p.units.map(u => w1bk(u.code))).size < p.units.length ? p : null)(W1M.byId[pid]));
+  let ch = false; const dl = {}, net = {}, txt = {};
+  (J.job.lines || []).forEach(l => { const p = dual(l.pid), u = p && w1UnitBy(p, l.code, l.label);
+    if (!u || u.qtyEA === l.uq || !(l.qty > 0)) return;
+    l.uq = u.qtyEA; l.needEA = Math.round(l.qty * l.uq); ch = true; });
+  (J.entries || []).forEach(e => { const p = dual(e.pid); if (!p || e.old) return;
+    if (e.adj) { const d = dl[e.pid]; if (!d) return;
+      e.adj.from += d; e.ea -= d; e.q = e.ea / (e.uq || 1); net[e.pid] -= d; dl[e.pid] = 0; return; }
+    const u = e.bar && w1UnitBy(p, e.bar); if (!u || u.qtyEA === e.uq || w1bk(u.code) !== w1bk(e.code)) return;
+    const ea = e.q * u.qtyEA, d = ea - e.ea;
+    (txt[e.pid] ||= []).push(`#${e.n} ${fmtN(e.q)} ${e.short} → ${fmtN(e.q)} ${u.short}`);
+    Object.assign(e, { code:u.code, lv:u.lv, uq:u.qtyEA, short:u.short, label:u.label, ea });
+    dl[e.pid] = (dl[e.pid] || 0) + d; net[e.pid] = (net[e.pid] || 0) + d; ch = true; });
+  if (!ch) return false;
+  if (J.entries) w1Recalc(J);
+  const up = Object.keys(net).filter(pid => net[pid]).map(pid => ({ pid, txt:'แก้หน่วยบาร์โค้ด ' + txt[pid].join(' · ') }));
+  if (up.length) J.uvP = up;                          // ยอดในเครื่องเปลี่ยน → บอกเครื่องอื่นผ่านชีต กำลังเช็ค ตอนเปิดงาน (w1FixUnitPush)
+  delete W1CHG[J.job.key];
+  return true;
+}
+/** ลงยอดที่แก้หน่วยแล้วในชีต กำลังเช็ค — หลังรู้ว่างานยังไม่ถูกปิดจากเครื่องอื่น */
+function w1FixUnitPush(J, P) {
+  if (!J.uvP || !CHECKER || !P || P.err || w1LockedBy(J)) return;
+  const up = J.uvP; delete J.uvP; save();
+  up.forEach(x => { const it = w1Items(J).find(y => y.pid === x.pid), p = it ? it.p : w1ExtraProd(J, x.pid);
+    w1LivePush(J, x.pid, p.units[p.units.length - 1], x.txt, ''); });
+  toast(`แก้หน่วยของ ${w1ProdOf(J, up[0].pid).name}${up.length > 1 ? ` และอีก ${fmtN(up.length - 1)} ตัว` : ''} ให้แล้ว (ยิงบาร์ชิ้น แต่เดิมนับเป็นลัง) — ดูยอดอีกครั้งก่อนยืนยัน`, 'warning');
+}
 /** บรรทัดเอกสาร → สินค้า + จำนวนชิ้นต่อหน่วย (หน่วยตามบาร์โค้ดในมาสเตอร์ก่อน ไม่มีค่อยอ่านป้าย "ลังx24(CS)") */
 function w1LineBase(bc, name, label) {
   const h = w1Find(bc), pu = parseUnit(label), code = String(bc || '').trim();
-  const mu = h ? h.p.units.find(u => w1bk(u.code) === w1bk(code)) || h.u : null;
+  const mu = h ? w1UnitBy(h.p, code, label) || h.u : null;
   const uq = (mu && mu.qtyEA) || pu.qtyEA || 1;
   return { pid: h ? h.p.id : 'w1:' + (w1bk(code) || w1Norm(name)), code, name:String(name || '').trim() || (h ? h.p.name : code),
            label:String(label || '').trim() || (mu ? mu.label : pu.label), uq };
@@ -13642,7 +13684,7 @@ async function w1OpenCode(raw, fromTruck, again) {           // again = กด�
 }
 function w1Open(key) { const J0 = W1S().jobs[key]; if (J0 && J0.job.kind === 'truck') state.w1from = J0.job.reg;   // งานรถ = กลับหน้ารถ
   state.w1cur = key; W1_Q = ''; W1_HIT = ''; W1_EDIT = ''; W1_SEDIT = ''; const el = $('w1In'); if (el) { el.value = ''; toggleClr(el); } save(); setMode('w1job'); }
-const w1Cur = () => { const J = W1S().jobs[state.w1cur] || null; if (J && W1M.n && J.cv !== W1M.ver && w1Canon(J)) save(); return J; };
+const w1Cur = () => { const J = W1S().jobs[state.w1cur] || null; if (J && W1M.n && J.cv !== W1M.ver && w1Canon(J)) save(); if (J && w1FixUnit(J)) save(); return J; };
 async function w1Discard(k) {
   const J = W1S().jobs[k]; if (!J) return;
   const got = w1Items(J).some(it => it.got);
@@ -14983,7 +15025,7 @@ function w1Pct(J) { let need = 0, got = 0; w1Items(J).forEach(it => { need += it
 function w1Unit(J, it) {
   const units = it.p.units, lv = W1S().unit[it.pid];
   const i0 = it.lines.find(i => !J.job.lines[i].isF), l0 = J.job.lines[i0 != null ? i0 : it.lines[0]];
-  return (lv && units.find(u => u.lv === lv)) || units.find(u => w1bk(u.code) === w1bk(l0.code)) || units.find(u => u.qtyEA === l0.uq) || units[0];
+  return (lv && units.find(u => u.lv === lv)) || w1UnitBy(it.p, l0.code, l0.label) || units.find(u => u.qtyEA === l0.uq) || units[0];
 }
 /** ยอดที่ได้ → ลงแต่ละบรรทัดตามลำดับเอกสาร ขายก่อนแถม */
 function w1Fill(J, it) {
@@ -15273,7 +15315,7 @@ function w1Scan(raw, pend) {
   if (pend && np && np !== pend) { const pp = w1ProdOf(J, pend);           // ตัวเดิมยังไม่กดตกลง (BUILD 131)
     setTimeout(() => toast(`⚠ ${pp.name} ยังไม่ได้กด ตกลง — ไม่ได้นับ`, 'warning'), 900); }
   if (it) {
-    const u = (h && h.p.id === it.pid && (it.p.units.find(x => w1bk(x.code) === w1bk(v)) || h.u)) || w1Unit(J, it);
+    const u = (h && h.p.id === it.pid && (w1UnitBy(it.p, v) || h.u)) || w1Unit(J, it);
     W1_SCAN = { pid:it.pid, code:v.replace(/\s/g, '') };            // บาร์ที่ยิงจริง → คอลัมน์ บาร์ที่ยิง (BUILD 158)
     if (w1RushOn(J)) {                                   // โหมดรีบ (BUILD 138): +1 หน่วยตามบาร์ที่ยิง บันทึกทันที ไม่ขึ้นการ์ด พร้อมยิงต่อ
       W1S().unit[it.pid] = u.lv; W1_SRC = 'rush'; W1_Q = ''; W1_EDIT = '';
@@ -15285,7 +15327,7 @@ function w1Scan(raw, pend) {
   /* สินค้านอกงาน / บาร์โค้ดที่ไม่มีในระบบ — บันทึกไว้ (BUILD 139 · ผู้ใช้สั่ง 20/11 "ตอนยิงบาร์แล้วไม่เจอสินค้า หรือไม่อยู่ในงานนั้น ให้บันทึกเลย
      แต่ตอนดูสรุปให้แสดงให้เด่นชัดเป็นกรอบสีแดง") · โหมดรีบ = +1 ทันที · โหมดปกติ = การ์ดแดงเลข 1 กดตกลง · ไม่ลงชีต ยืนยันเช็ค (เหมือนของเกิน) */
   let xp = null, xu = null, unk = false;
-  if (h) { xu = h.p.units.find(x => w1bk(x.code) === w1bk(v)) || h.u; xp = h.p.id;
+  if (h) { xu = w1UnitBy(h.p, v) || h.u; xp = h.p.id;
     (J.extra ||= {})[xp] ||= { name:h.p.name, code:xu.code, label:xu.label, uq:xu.qtyEA }; }
   else if (/^\d{6,}$/.test(v.replace(/\s/g, ''))) { const bc = v.replace(/\s/g, ''); unk = true; xp = 'w1:' + w1bk(bc);
     (J.extra ||= {})[xp] ||= { name:`ไม่พบสินค้า · บาร์โค้ด ${bc}`, code:bc, label:'หน่วยx1(?)', uq:1, unknown:true };
@@ -15556,6 +15598,7 @@ function w1PeerRefresh(force) {
   // + เทียบกับ Doc W1 (BUILD 143 · กันถี่ 1 นาที) — เจอที่เปลี่ยนครั้งแรก = toast
   Promise.all([w1LoadPeers(key, force), w1ChkJob(J, force).catch(() => null)]).then(([P, C]) => {
     if (w1Cur() !== J) return;
+    w1FixUnitPush(J, P);                                 // หน่วยที่แก้ให้ (BUILD 232)
     if (w1Peers(key).length && !P.told) { P.told = 1; toast('👥 มีคนอื่นเช็คงานนี้อยู่ — ยอดรวมกัน ใครกดยืนยันก่อน = คนปิดงาน', 'info'); }
     const sg = w1HasChg(C) ? w1ChgSig(C) : '';
     if (C && sg && C.told !== sg) { C.told = sg; vibrate([120, 60, 120]); toast('⚠ ' + w1ChgTitle(J) + ' — ดูกล่องส้ม แล้วกด อัปเดตรายการ', 'warning'); }
