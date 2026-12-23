@@ -95,6 +95,10 @@ UI กลางของบริษัท — Crystal Luxury (โหมดส�
 10. หัวแอปใช้ `.rt-app-brand` + ไอคอนแอปของตัวเอง (`apple-touch-icon`) — ใช้โลโก้ RATTANA เฉพาะเมื่อสั่ง
 9. แอปที่ต้องรู้ว่าใครใช้: `<body class="rt-app" data-rt-login="ชื่อแอป">` + `<button data-rt-user></button>` แล้วรอ `RattanaUI.user.ready` — อย่าทำหน้าเข้าสู่ระบบเอง
 
+## v1.11.1 — หน้าขึ้นทันทีแม้ Google Fonts ช้า
+- เดิม `rattana-ui.css` และ `parts/base.css` เรียกฟอนต์ด้วย `@import` ของ Google Fonts ทำให้หน้าขาวจนกว่า Google จะตอบ · ตอนนี้ประกาศ `@font-face` ไว้ในไฟล์เลย หน้าขึ้นทันทีด้วยฟอนต์ของเครื่อง แล้วเปลี่ยนเป็น Inter / IBM Plex Sans Thai เมื่อโหลดเสร็จ
+- แอปที่ลิงก์ CI อยู่แล้วไม่ต้องแก้อะไร · **ห้ามใส่ `<link>` หรือ `@import` Google Fonts ของ Inter / IBM Plex Sans Thai ซ้ำในแอป** เพราะจะกลับมาขวางหน้าเหมือนเดิม
+
 ## ใหม่ใน v1.11 — สีประจำคลัง + เมนูบนเลื่อนตาม
 - **สีประจำคลัง** ใช้เหมือนกันทุกแอป: **W1 เหลือง · W2 ฟ้า · W3 แดง · W4 เขียว · C4 เขียวอ่อน**
   - ป้าย: `<span data-rt-wh="W2"></span>` (อ่าน `w2`, `W-2`, `คลัง W2 ส่งของ` ได้) · ทึบ `class="rt-wh rt-wh-solid" data-wh="W3"` · ขนาด `rt-wh-lg` / `rt-wh-sm` · มีคำนำ `<small>ส่งจาก</small>`

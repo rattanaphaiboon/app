@@ -1,4 +1,4 @@
-/* Rattana CI v1.11.0 — behaviour helpers (no dependencies). window.RattanaUI */
+/* Rattana CI v1.11.1 — behaviour helpers (no dependencies). window.RattanaUI */
 (function () {
   'use strict';
   var doc = document, root = doc.documentElement, win = window;
@@ -153,7 +153,7 @@
     return isNaN(d.getTime()) ? null : d;
   }
   var UI = {
-    version: '1.11.0',
+    version: '1.11.1',
     icons: ICON,
     platform: platform,
 
