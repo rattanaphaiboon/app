@@ -17,7 +17,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales — v8.818</title>
+<title>Rattana Sales — v8.819</title>
 <script>
 /* v8.817 (T-0209-1 · Surat 2026-12-24 "ก ทำเลย"): ส่ง error + อาการค้างขึ้นหลังบ้าน (แท็บ ClientErrors · action clientErr)
    ทำไม: เซลแจ้ง "แอปค้างกดอะไรไม่ได้" (T-0171-1 · T-0209-1 iPhone) แต่เปิดบนคอมไม่เคยเจอ = ไม่มีร่องรอยจากเครื่องจริง
@@ -7483,7 +7483,7 @@ body.dark .rs-pbill.bad{background:rgba(248,113,113,.2);color:#fca5a5}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v8.818 · 2026-12-24</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v8.819 · 2026-12-24</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -7494,7 +7494,7 @@ body.dark .rs-pbill.bad{background:rgba(248,113,113,.2);color:#fca5a5}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v8.818</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v8.819</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -8931,7 +8931,61 @@ async function _prodSelectTq(sheetId, sheetName) {
   _prodSelTq = 'select ' + keep.map(c => '`' + c.id + '`').join(',');
   return _prodSelTq;
 }
+/* ═══ v8.819 (T-0209-1 · Surat 2026-12-24 "ทำเลย"): สินค้าโหลดเป็นก้อนเล็กจากหลังบ้าน (?action=prodPack) ═══
+   ก้อนเก็บรายคอลัมน์ ค่าไม่ซ้ำเก็บครั้งเดียว → ทุกแถวชี้ข้อความตัวเดียวกัน (ช่องที่ค่าเหมือนกันไม่กินหน่วยความจำซ้ำ)
+   แถวที่ได้เหมือน _fetchSheetRaw ทุกช่อง (หัวเดิม ลำดับเดิม) · แปลงทีละ 2,000 แถวแล้วคืนจอ ไม่ค้างยาว
+   ก้อนยังไม่ทันซิงค์ล่าสุด / เครื่องแกะ gzip ไม่ได้ (iOS < 16.4) / ช้าเกิน 30 วิ / ผิดรูป = throw → อ่านชีทตรงแบบ v8.818
+   ปิดรายเครื่อง: ?prodpack=0 (เปิดคืน ?prodpack=1) */
+let _prodPackInflight = null;
+function _prodPackOn() {
+  try {
+    const m = /[?&]prodpack=([01])/.exec(location.search);
+    if (m) localStorage.setItem('rsa_prodpack', m[1]);
+    if (localStorage.getItem('rsa_prodpack') === '0') return false;
+  } catch (e) {}
+  return typeof DecompressionStream === 'function';
+}
+async function _prodPackExpand(p) {
+  if (!p || !Array.isArray(p.cols) || !(p.n > 1000) || p.cols.length < 40) throw new Error('ก้อนผิดรูป');
+  p.cols.forEach(c => { if (!c.h || !Array.isArray(c.u) || !Array.isArray(c.i) || c.i.length !== p.n) throw new Error('คอลัมน์ผิดรูป ' + (c && c.h)); });
+  const out = new Array(p.n);
+  for (let r = 0; r < p.n; r++) {
+    const o = {};
+    for (let k = 0; k < p.cols.length; k++) {
+      const c = p.cols[k], v = c.u[c.i[r]];
+      if (typeof v !== 'string') throw new Error('ค่าผิดรูป ' + c.h + ' แถว ' + r);
+      o[c.h] = v;
+    }
+    out[r] = o;
+    if (r % 2000 === 1999) await new Promise(res => setTimeout(res, 0));
+  }
+  return out;
+}
+function _prodPackGet() {
+  if (_prodPackInflight) return _prodPackInflight;
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 30000);
+  _prodPackInflight = (async () => {
+    window._fsBusy = 'ก้อนสินค้า|' + Date.now();
+    let j = await (await fetch(CONFIG.appsScriptUrl + '?action=prodPack', { signal: ctrl.signal })).json();
+    if (!j || !j.ok || !j.b64) throw new Error('prodPack ' + ((j && j.error) || 'no data'));
+    const n = j.n, stamp = j.stamp;
+    let bin = atob(j.b64); j = null;
+    const by = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) by[i] = bin.charCodeAt(i);
+    bin = null;
+    const p = await new Response(new Blob([by]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+    if (p.n !== n || p.stamp !== stamp) throw new Error('ก้อนไม่ตรงป้าย');
+    const rows = await _prodPackExpand(p);
+    window._prodPackInfo = { n: rows.length, cols: p.cols.length, stamp: stamp };
+    return rows;
+  })().finally(() => { clearTimeout(timer); _prodPackInflight = null; if (String(window._fsBusy || '').indexOf('ก้อนสินค้า|') === 0) window._fsBusy = ''; });
+  return _prodPackInflight;
+}
 async function _fetchSheetRaw(sheetId, sheetName, gid, tq, opt) {
+  if (typeof CONFIG !== 'undefined' && sheetId === CONFIG.productSheetId && sheetName === CONFIG.productTab && !gid && !tq && _prodPackOn()) {   // v8.819 ก้อนสินค้า
+    try { return await _prodPackGet(); }
+    catch (ePk) { window._prodPackErr = String((ePk && ePk.message) || ePk); console.warn('[prodPack] ถอยไปอ่านชีทตรง:', window._prodPackErr); }
+  }
   // v8.818: ชีทสินค้า — ขอเฉพาะคอลัมน์ที่แอปใช้ (ดู _PROD_SKIP_COLS) · ล้ม 2 ครั้ง = เลิกเลือกคอลัมน์ทั้งรอบ
   if (typeof CONFIG !== 'undefined' && sheetId === CONFIG.productSheetId && sheetName === CONFIG.productTab && !gid && !tq && _prodSelFail < 2) {
     try {
@@ -9282,7 +9336,7 @@ async function cacheSet(key, data) {
 function _rsaKeep(k) {
   return k === 'rsa_write_queue' || k.indexOf('rsa_submit_') === 0 || k === 'rsa_pending_orders' || k === 'rsa_visit_log'
     || k === 'rsa_cart_draft' || k === 'rsa_cart_parked' || k === 'rsa_stuck_reported' || k.indexOf('rsa_dbp') === 0
-    || k === 'rsa_resend_cd' || k === 'rsa_sq_min' || k === 'rsa_eaAllow' || k === 'rsa_pilot_force';
+    || k === 'rsa_resend_cd' || k === 'rsa_sq_min' || k === 'rsa_eaAllow' || k === 'rsa_pilot_force' || k === 'rsa_prodpack';
 }
 window._rsaKeep = _rsaKeep;
 const cacheClear = async () => {
