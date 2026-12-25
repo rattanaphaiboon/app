@@ -11,6 +11,43 @@
   var NS = 'rsdk:', DBP = 'rsdk_', RAW = window.localStorage;
   var SAVE_URL = 'https://script.google.com/macros/s/AKfycbwi_4Z_Yg8DBMHI3qDRzNJ7ddw6wpXIB0PQC13y9k87uhUgSfmGzj7mbw-Mf31wKkIS/exec';
 
+  /* ---------- 0 ที่เก็บสำรอง ----------
+     พื้นที่ localStorage ใช้ร่วมกันทุกแอปในเว็บ (มือถือราว 5 MB) เต็มแล้วบันทึกไม่ได้ → ของสำคัญย้ายไปเก็บใน IndexedDB แทน ไม่ให้ใบหาย */
+  var BK = (function () {
+    var I = window.indexedDB, op = I && I.open.bind(I), p = null, M = Object.create(null), touched = {}, B = { bad: false };
+    function db() { return p || (p = new Promise(function (ok, no) { if (!op) return no(new Error('no idb')); var q = op('rsdk_store', 1); q.onupgradeneeded = function () { q.result.createObjectStore('kv'); }; q.onsuccess = function () { ok(q.result); }; q.onerror = function () { no(q.error); }; })); }
+    function tx(f) { return db().then(function (d) { return new Promise(function (ok, no) { var x = d.transaction('kv', 'readwrite'); f(x.objectStore('kv')); x.oncomplete = function () { ok(); }; x.onerror = x.onabort = function () { no(x.error); }; }); }); }
+    B.get = function (k) { return k in M ? M[k] : RAW.getItem(k); };
+    B.set = function (k, s) {
+      touched[k] = 1; s = String(s);
+      try { RAW.setItem(k, s); if (k in M) { delete M[k]; tx(function (o) { o.delete(k); }).catch(function () { }); } }
+      catch (e) { M[k] = s; tx(function (o) { o.put(s, k); }).then(function () { B.bad = false; }, function () { B.bad = true; }); }
+    };
+    B.del = function (k) { touched[k] = 1; var h = k in M; delete M[k]; RAW.removeItem(k); if (h) tx(function (o) { o.delete(k); }).catch(function () { }); };
+    B.keys = function () { return Object.keys(M); };
+    function merge(k, a, b) {   // a = ที่มีอยู่ตอนนี้ · b = ที่สำรองไว้ · เอารายการใหม่กว่า
+      try { a = JSON.parse(a); b = JSON.parse(b); } catch (e) { return a || b; }
+      if (!a || Array.isArray(b)) return JSON.stringify(b);
+      Object.keys(b).forEach(function (i) { var at = function (x) { return x ? x.updated || x.t || 0 : -1; }; if (at(b[i]) >= at(a[i])) a[i] = b[i]; });
+      return JSON.stringify(a);
+    }
+    B.ready = db().then(function (d) { return new Promise(function (ok, no) {
+      var o = d.transaction('kv').objectStore('kv'), ks = o.getAllKeys(), vs = o.getAll();
+      vs.onerror = function () { no(vs.error); };
+      vs.onsuccess = function () {
+        ks.result.forEach(function (k, i) {
+          var v = vs.result[i];
+          if (/^rsdk_(ent|rows|vrows|misc)_/.test(k)) { v = merge(k, B.get(k), v); M[k] = v; B.set(k, v); }
+          else if (!touched[k]) M[k] = v;
+          else if (!(k in M)) tx(function (s) { s.delete(k); }).catch(function () { });
+        });
+        ok();
+      };
+    }); }).catch(function () { });
+    return B;
+  })();
+  var SAFE = /^rsa_(submit_|pending_orders$|cart_draft$)/;   // ใบที่ส่งแล้วและตะกร้า ต้องไม่หายเมื่อเครื่องเต็ม
+
   /* ---------- 1 ที่เก็บในเครื่อง ---------- */
   var SHARED = { rattanaUser: 1, rattanaSalesUser: 1, rattanaDark: 1, rf_session: 1, rattana_session: 1, rattana_dark: 1, rattana_reg_from: 1 };
   /* แคชก้อนใหญ่อยู่ในหน่วยความจำ ไม่กินพื้นที่เครื่องที่แอปขายเดิมใช้ร่วมอยู่ (จำกัดรวมทั้งเว็บ) */
@@ -21,12 +58,13 @@
     function keys() {
       var out = Object.keys(mem);
       for (var i = 0; i < R.length; i++) { var k = R.key(i); if (k == null) continue; if (k.indexOf(NS) === 0) out.push(k.slice(NS.length)); else if (share && SHARED[k]) out.push(k); }
+      if (share) BK.keys().forEach(function (k) { if (k.indexOf(NS) === 0 && out.indexOf(k = k.slice(NS.length)) < 0) out.push(k); });
       return out;
     }
     var A = {
-      getItem: function (k) { k = String(k); return k in mem ? mem[k] : R.getItem(pk(k)); },
-      setItem: function (k, v) { k = String(k); if (BIG.test(k)) mem[k] = String(v); else R.setItem(pk(k), String(v)); },
-      removeItem: function (k) { k = String(k); delete mem[k]; R.removeItem(pk(k)); },
+      getItem: function (k) { k = String(k); return k in mem ? mem[k] : share ? BK.get(pk(k)) : R.getItem(pk(k)); },
+      setItem: function (k, v) { k = String(k); if (BIG.test(k)) mem[k] = String(v); else if (share && SAFE.test(k)) BK.set(pk(k), v); else R.setItem(pk(k), String(v)); },
+      removeItem: function (k) { k = String(k); delete mem[k]; if (share) BK.del(pk(k)); else R.removeItem(pk(k)); },
       key: function (i) { var a = keys(); return i >= 0 && i < a.length ? a[i] : null; },
       clear: function () { keys().forEach(function (k) { if (!SHARED[k]) A.removeItem(k); }); }
     };
@@ -62,8 +100,8 @@
   if (navigator.sendBeacon) navigator.sendBeacon = function () { return false; };
 
   /* ---------- 2 ข้อมูลที่คีย์ในแอปนี้ ---------- */
-  function rd(k, d) { try { var v = JSON.parse(RAW.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
-  function wr(k, v) { try { RAW.setItem(k, JSON.stringify(v)); } catch (e) { throw new Error('พื้นที่เก็บในเครื่องเต็ม'); } }
+  function rd(k, d) { try { var v = JSON.parse(BK.get(k)); return v == null ? d : v; } catch (e) { return d; } }
+  function wr(k, v) { BK.set(k, JSON.stringify(v)); }
   function me() { try { return currentUser || null; } catch (e) { return null; } }
   function who() { var u = me(); return u && u.email ? String(u.email).trim().toLowerCase() : ''; }
   function K(s) { var h = 5381, e = who(); for (var i = 0; i < e.length; i++) h = (h * 33 ^ e.charCodeAt(i)) >>> 0; return 'rsdk_' + s + '_' + h.toString(36); }
@@ -168,8 +206,8 @@
   function local(b) {
     var a = b.action, all;
     switch (a) {
-      case 'appendOrder': case 'appendOrderBatch': say('ออเดอร์'); return saveOrder((b.rows || []).concat(b.row ? [b.row] : []));
-      case 'appendVisit': if (!S(b.row && b.row['เวลาเช็คเอาท์'])) say('เช็คอิน'); return saveVisit(b.row || {});
+      case 'appendOrder': case 'appendOrderBatch': return saveOrder((b.rows || []).concat(b.row ? [b.row] : []));
+      case 'appendVisit': return saveVisit(b.row || {});
       case 'verifyOrder': all = ROW()[S(b.orderId)]; var c = all ? all.r.length : 0; return { ok: true, actualCount: c, expectedCount: b.expectedCount, verified: c >= N(b.expectedCount), match: c >= N(b.expectedCount) };
       case 'orderIdFree': all = ROW(); return { ok: true, free: (b.ids || []).filter(function (i) { return !all[i]; }) };
       case 'queueProbe': return { ok: true, known: false };
@@ -209,17 +247,17 @@
   var CRED = '', busy = null, ERR = '', TEAM = [];
   function sync() {
     if (busy || !who()) return busy;
-    var tk = RAW.getItem(K('tok')), kE = K('ent'), kT = K('tok'), w = who();
-    var srv = N(RAW.getItem('rsdk_srv')), m = ENT(), no = 0, sent = {};
+    var tk = BK.get(K('tok')), kE = K('ent'), kT = K('tok'), w = who();
+    var srv = N(BK.get('rsdk_srv')), m = ENT(), no = 0, sent = {};
     var out = Object.keys(m).map(function (i) { return m[i]; }).filter(function (e) { return (!e.synced || (srv >= 2 && needOrd(e)) || (srv >= 3 && needVis(e))) && (e.type !== 'order' || ++no <= 15); }).slice(0, 100);
     if (!tk && !CRED && !out.length) return;
     var ctl = new AbortController(), tm = setTimeout(function () { ctl.abort(); }, 60000);
     out.forEach(function (e) { sent[e.id] = e.updated; }); out = out.map(function (e) { return e.type === 'order' ? Object.assign({}, e, { rows: orderRows(e) || [] }) : Object.assign({}, e, { row: visitRow(e) || undefined }); });
     busy = F(SAVE_URL, { method: 'POST', signal: ctl.signal, body: JSON.stringify(Object.assign(CRED ? { credential: CRED } : tk ? { token: tk } : { email: w }, { entries: out })) }).then(function (r) { return r.json(); }).then(function (r) {
       if (who() !== w) return; var had = CRED || tk; if (r.ok || r.auth) CRED = '';
-      if (!r.ok) { if (r.auth) { RAW.removeItem(kT); if (had) setTimeout(sync, 1000); else throw new Error('สคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า หรือบัญชีนี้ไม่มีชื่อเป็นพนักงาน Active'); } throw new Error(r.error); }
-      if (r.token) RAW.setItem(kT, r.token); ERR = [r.orderError ? 'ออเดอร์ยังไม่ลงแท็บ Order: ' + S(r.orderError) : !r.orderTab ? 'ออเดอร์ยังไม่ลงแท็บ Order เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : '', r.visitError ? 'เช็คอินยังไม่ลงแท็บ Visits: ' + S(r.visitError) : !r.visitTab && Object.values(ENT()).some(needVis) ? 'เช็คอินยังไม่ลงแท็บ Visits เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : ''].filter(Boolean).join(' · ');
-      if (r.orderTab) RAW.setItem('rsdk_srv', r.visitTab ? '3' : '2'); else RAW.removeItem('rsdk_srv'); if (!r.open) TEAM = r.entries || [];
+      if (!r.ok) { if (r.auth) { BK.del(kT); if (had) setTimeout(sync, 1000); else throw new Error('สคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า หรือบัญชีนี้ไม่มีชื่อเป็นพนักงาน Active'); } throw new Error(r.error); }
+      if (r.token) BK.set(kT, r.token); ERR = [r.orderError ? 'ออเดอร์ยังไม่ลงแท็บ Order: ' + S(r.orderError) : !r.orderTab ? 'ออเดอร์ยังไม่ลงแท็บ Order เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : '', r.visitError ? 'เช็คอินยังไม่ลงแท็บ Visits: ' + S(r.visitError) : !r.visitTab && Object.values(ENT()).some(needVis) ? 'เช็คอินยังไม่ลงแท็บ Visits เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : ''].filter(Boolean).join(' · ');
+      if (r.orderTab) BK.set('rsdk_srv', r.visitTab ? '3' : '2'); else BK.del('rsdk_srv'); if (!r.open) TEAM = r.entries || [];
       var c = rd(kE, {}), ok = {}; (r.saved || []).forEach(function (i) { ok[i] = 1; }); (r.ordered || []).forEach(function (i) { if (c[i]) c[i].ord = sent[i]; }); (r.visited || []).forEach(function (i) { if (c[i]) c[i].vis = sent[i]; });
       if (r.orderTab && (!srv || (r.ordered || []).length) && Object.values(c).some(needOrd) || r.visitTab && (srv < 3 || (r.visited || []).length) && Object.values(c).some(needVis)) setTimeout(sync, 1500);
       var old = Date.now() - 30 * 864e5; Object.keys(c).forEach(function (i) { var e = c[i]; if (ok[i] && sent[i] === e.updated) e.synced = true; if (e.synced && e.updated < old) delete c[i]; });
@@ -227,6 +265,7 @@
     }).catch(function (e) { ERR = 'ยังส่งขึ้นชีตไม่ได้: ' + (e && e.name === 'AbortError' ? 'รอนานเกิน 1 นาที' : /fetch/i.test(S(e && e.message)) ? 'ต่ออินเทอร์เน็ตไม่ได้' : S(e && e.message)); }).then(function () { clearTimeout(tm); busy = null; paint(); });
     return busy;
   }
+  BK.ready.then(function () { var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); paint(); if (wait()) sync(); } else if (++n > 60) clearInterval(t); }, 1000); });
   window.addEventListener('online', sync); setInterval(function () { if (!document.hidden && Object.values(ENT()).some(function (e) { return !e.synced || needOrd(e) || needVis(e); })) sync(); }, 30000);
 
   /* ---------- 5 หน้า "คีย์ในแอปนี้" ---------- */
@@ -272,7 +311,7 @@
       el.firstChild.onclick = function () { SalesDesk.open(); }; el.lastChild.onclick = resend;
     }
     if (h.nextElementSibling !== el) h.insertAdjacentElement('afterend', el);
-    var t = '<b>ยังไม่ลงชีต ' + a.length + ' ร้าน</b>' + a.slice(0, 5).map(function (x) { return '<span>' + esc(x.name) + ' · ' + esc(x.what) + (x.ids ? ' · ' + esc(x.ids) : '') + '</span>'; }).join('') + (a.length > 5 ? '<span>และอีก ' + (a.length - 5) + ' ร้าน</span>' : '') + '<small>' + esc(ERR || 'เก็บอยู่ในเครื่องนี้ ระบบส่งซ้ำให้เองทุก 30 วินาที') + '</small>';
+    var t = '<b>ยังไม่ลงชีต ' + a.length + ' ร้าน</b>' + a.slice(0, 5).map(function (x) { return '<span>' + esc(x.name) + ' · ' + esc(x.what) + (x.ids ? ' · ' + esc(x.ids) : '') + '</span>'; }).join('') + (a.length > 5 ? '<span>และอีก ' + (a.length - 5) + ' ร้าน</span>' : '') + '<small>' + esc((BK.bad ? 'พื้นที่ในเครื่องเต็ม อย่าปิดแอปจนกว่าจะลงชีต · ' : '') + (ERR || 'เก็บอยู่ในเครื่องนี้ ระบบส่งซ้ำให้เองทุก 30 วินาที')) + '</small>';
     if (el.__t !== t) { el.__t = t; el.firstChild.innerHTML = t; }
     var b = el.lastChild, l = busy ? 'กำลังส่ง' : 'ส่งซ้ำ'; if (b.textContent !== l) { b.textContent = l; b.disabled = !!busy; }
   }
@@ -310,7 +349,7 @@
   };
 })();
 </script>
-<style>#sdStuck>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;cursor:pointer}#sdStuck>button{flex:none;border:0;border-radius:10px;background:#dc2626;color:#fff;font:inherit;font-weight:700;padding:11px 18px;min-height:44px;cursor:pointer}#sdStuck>button:disabled{opacity:.6}#sdStuck{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:calc(100% - 32px);margin:8px 16px 0;padding:10px 14px;border:1px solid #fca5a5;border-left:5px solid #dc2626;border-radius:12px;background:#fef2f2;color:#7f1d1d;font:inherit;font-size:14px;line-height:1.45;text-align:left}#sdStuck b{color:#b91c1c}#sdStuck small{font-size:12px;opacity:.85}.sd-pilot.sd-wait{background:#dc2626!important;color:#fff!important}.sd-pilot{display:inline-block;font-style:normal;font-size:10.5px;font-weight:800;line-height:1;padding:4px 7px;border-radius:999px;background:#fef3c7;color:#92400e;cursor:pointer;white-space:nowrap}</style>
+<style>button[onclick*="sbRestoreOrder"]{display:none!important}#sdStuck>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;cursor:pointer}#sdStuck>button{flex:none;border:0;border-radius:10px;background:#dc2626;color:#fff;font:inherit;font-weight:700;padding:11px 18px;min-height:44px;cursor:pointer}#sdStuck>button:disabled{opacity:.6}#sdStuck{display:flex;align-items:center;gap:12px;box-sizing:border-box;width:calc(100% - 32px);margin:8px 16px 0;padding:10px 14px;border:1px solid #fca5a5;border-left:5px solid #dc2626;border-radius:12px;background:#fef2f2;color:#7f1d1d;font:inherit;font-size:14px;line-height:1.45;text-align:left}#sdStuck b{color:#b91c1c}#sdStuck small{font-size:12px;opacity:.85}.sd-pilot.sd-wait{background:#dc2626!important;color:#fff!important}.sd-pilot{display:inline-block;font-style:normal;font-size:10.5px;font-weight:800;line-height:1;padding:4px 7px;border-radius:999px;background:#fef3c7;color:#92400e;cursor:pointer;white-space:nowrap}</style>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -326,7 +365,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales Desk — v2.7</title>
+<title>Rattana Sales Desk — v2.8</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'">
@@ -10031,7 +10070,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.7</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.8</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -10042,7 +10081,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.7</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.8</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -63315,7 +63354,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v2.7';window.RS_BASE='v8.787';window.RS_PILOT=true;
+window.RS_VER='v2.8';window.RS_BASE='v8.787';window.RS_PILOT=true;
 /* ===== Rattana Sales · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Rattana Sales App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -70860,6 +70899,7 @@ window._rsSdImgErr = function (im) {
    ⚠️ กติกา: ปล่อยเวอร์ชันไหน เพิ่มรายการ "บนสุด" ของ RS_WN ก่อน push (push.py เช็ค · ไม่มีข้อของเวอร์ชันใหม่ = ไม่ push)
    ภาษาคน: หน้าไหน + ทำอะไร · ห้ามชื่อฟังก์ชัน/คอลัมน์/ศัพท์เทคนิค · วันที่ YYYY-MM-DD */
 window.RS_WN = [
+  { v: '2.8', d: '2026-12-25', page: 'ออเดอร์', txt: 'แก้ออเดอร์ไม่ลงชีตเมื่อพื้นที่ในมือถือเต็ม · ไม่ขึ้นข้อความบังหัวแอปหลังเช็คอินหรือส่งออเดอร์แล้ว' },
   { v: '2.7', d: '2026-12-25', page: 'ออเดอร์', txt: 'ส่งขึ้นชีตได้เลย ไม่ต้องยืนยัน Google · แถบแดงบอกเลขบิล สาเหตุ และมีปุ่มส่งซ้ำ' },
   { v: '2.6', d: '2026-12-25', page: 'ขาย', txt: 'กดเช็คเอาท์แล้วบอกทันทีว่ากำลังตรวจตำแหน่ง และรอสั้นลง · ถ้ามีรายการยังไม่ลงชีต จะขึ้นชื่อร้านที่ค้างใต้หัวแอป' },
   { v: '2.5', d: '2026-12-25', page: 'ขาย', txt: 'เช็คอินและเช็คเอาท์ลงแท็บ Visits ในชีตเดียวกับออเดอร์' },
