@@ -106,12 +106,32 @@
     var e = orderEnt(S(b.orderId), o.r); if (!o.r.length) { var p = ENT()[S(b.orderId)]; if (p) e = [Object.assign({}, p, { status: 'cancelled' })]; } putEnt(e);
     return { ok: true, cancelled: n0 - o.r.length, updated: n0 - o.r.length };
   }
+  function eidOf(id) { var e = ('V-' + id).replace(/[^A-Za-z0-9-]/g, '-').slice(0, 60); while (e.length < 8) e += '0'; return e; }
   function saveVisit(r) {
     var id = S(r.visitId); if (!id) return { ok: false, error: 'ไม่มีเลขเช็คอิน' };
-    var eid = ('V-' + id).replace(/[^A-Za-z0-9-]/g, '-').slice(0, 60); while (eid.length < 8) eid += '0';
+    var vr = rd(K('vrows'), {}), old = Date.now() - 40 * 864e5; vr[id] = { t: Date.now(), r: Object.assign({}, vr[id] && vr[id].r, slim(r)) };
+    Object.keys(vr).forEach(function (i) { if (vr[i].t < old) delete vr[i]; }); wr(K('vrows'), vr);
+    var eid = eidOf(id);
     putEnt([{ id: eid, type: 'visit', date: S(r['วัน']).replace(/\//g, '-').slice(0, 10), wh: S(r['คลัง']), shopId: S(r['รหัสร้าน']), shopName: S(r['ชื่อร้าน']), by: S(r['ชื่อ-สกุล']), lines: [], result: S(r['ผลลัพธ์']).slice(0, 60),
-      note: ['เข้า ' + S(r['เวลาเช็คอิน']), S(r['เวลาเช็คเอาท์']) && 'ออก ' + S(r['เวลาเช็คเอาท์']), S(r['เหตุผลที่ไม่ซื้อ']), S(r['นอกพิกัด-เหตุผล']), S(r['หมายเหตุ'])].filter(Boolean).join(' · '), follow: '', status: S(r['เวลาเช็คเอาท์']) ? 'done' : 'open' }]);
+      note: ['เข้า ' + S(r['เวลาเช็คอิน']), S(r['เวลาเช็คเอาท์']) && 'ออก ' + S(r['เวลาเช็คเอาท์']), S(r['เหตุผลที่ไม่ซื้อ']), S(r['นอกพิกัด-เหตุผล']), S(r['หมายเหตุ']), S(r['หลักฐาน']) && 'หลักฐาน ' + S(r['หลักฐาน']), S(r['พิกัดเช็คอิน']) && 'พิกัด ' + S(r['พิกัดเช็คอิน'])].filter(Boolean).join(' · '), follow: '', status: S(r['เวลาเช็คเอาท์']) ? 'done' : 'open' }]);
     return { ok: true, visitId: id };
+  }
+  /* เช็คอินของแอปนี้เท่านั้น (เครื่องนี้ + ชีตกลางของแอปนี้) รูปแบบเดียวกับแถวที่หน้าจอใช้ · ไม่อ่านเช็คอินของแอปขายเดิม */
+  var teamAt = 0;
+  function visitRows(tq) {
+    var p = null; if (who() && Date.now() - teamAt > 50000) { teamAt = Date.now(); try { p = sync(); } catch (e) { } } else p = busy;
+    var wait = p ? Promise.race([p, new Promise(function (ok) { setTimeout(ok, 8000); })]) : Promise.resolve();
+    return wait.then(function () {
+      var own = rd(K('vrows'), {}), has = {}, out = Object.keys(own).map(function (i) { has[eidOf(i)] = 1; return Object.assign({}, own[i].r); });
+      TEAM.forEach(function (e) {
+        if (e.type !== 'visit' || e.status === 'cancelled' || has[e.id]) return;
+        var n = ' · ' + S(e.note) + ' · ', g = function (k) { var m = n.match(new RegExp(' · ' + k + ' (.+?) · ')); return m ? m[1] : ''; }, ev = n.match(/ · หลักฐาน (.+?)(?= · พิกัด | · $)/);
+        out.push({ visitId: e.id.replace(/^V-/, ''), 'วัน': S(e.date).replace(/-/g, '/'), 'คลัง': S(e.wh), 'รหัสเซลล์': S(e.code), 'ชื่อ-สกุล': S(e.by), email: e.mine ? who() : 'team@sales-desk', 'รหัสร้าน': S(e.shopId), 'ชื่อร้าน': S(e.shopName),
+          'เวลาเช็คอิน': g('เข้า'), 'เวลาเช็คเอาท์': g('ออก'), 'พิกัดเช็คอิน': g('พิกัด'), 'ผลลัพธ์': S(e.result), 'หลักฐาน': ev ? ev[1] : '', 'หมายเหตุ': '' });
+      });
+      var m = String(tq || '').match(/\bA\s*(>=|=)\s*['"](\d{4}\/\d\d\/\d\d)['"]/);
+      return m ? out.filter(function (r) { var d = S(r['วัน']).replace(/-/g, '/').slice(0, 10); return m[1] === '=' ? d === m[2] : d >= m[2]; }) : out;
+    });
   }
   function slim(v) { return JSON.parse(JSON.stringify(v, function (k, x) { return typeof x === 'string' && x.length > 1500 ? '(ตัดออก)' : x; })); }
   function saveMisc(b) { var l = MISC(); l.unshift({ t: Date.now(), a: b.action, b: slim(b) }); wr(K('misc'), l.slice(0, 200)); paint(); return { ok: true, local: true, appended: 1 }; }
@@ -147,12 +167,14 @@
     m = String((init && init.method) || (isReq && input.method) || 'GET').toUpperCase();
     if (/rattana-sales-whats-new\.json$/.test(url.pathname)) return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
     var gas = /(^|\.)script\.google(usercontent)?\.com$/.test(url.hostname);
+    if (url.searchParams.get('sheet') === 'Visits' || url.searchParams.get('tab') === 'Visits') { log.push({ blocked: 'Visits' }); return Promise.reject(new TypeError('Sales Desk ไม่อ่านเช็คอินของแอปขายเดิม')); }
     if (m === 'GET' || m === 'HEAD') {
       if (!gas || READ[url.searchParams.get('action')]) return F(input, init);
       b = { action: url.searchParams.get('action') || '?' };
     } else {
       if (!gas) { log.push({ blocked: url.hostname }); return Promise.reject(new TypeError('Sales Desk ไม่ส่งข้อมูลไป ' + url.hostname)); }
       try { b = JSON.parse(init.body); } catch (e) { b = { action: '?' }; }
+      if (b.tab === 'Visits') { log.push({ own: 'Visits' }); return visitRows(b.tq).then(function (l) { return new Response(JSON.stringify({ ok: true, rows: l }), { status: 200, headers: { 'Content-Type': 'application/json' } }); }); }
       if (READ[b.action]) { log.push({ read: b.action }); return F(input, init); }
     }
     return new Promise(function (ok) {
@@ -204,7 +226,7 @@
   }
   function paint() { if (BOX && BOX.isConnected) BOX.innerHTML = html(); }
   window.SalesDesk = {
-    log: log, sync: sync, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
+    log: log, sync: sync, visits: visitRows, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
     open: function () { BOX = document.createElement('div'); BOX.innerHTML = html(); RattanaUI.drawer({ title: 'คีย์ในแอปนี้', message: 'Rattana Sales Desk', content: BOX, size: 'md' }); var o = BOX.closest('.rt-overlay'); if (o) o.style.zIndex = 2147483000; sync(); }
   };
 })();
@@ -225,7 +247,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales Desk — v2.1</title>
+<title>Rattana Sales Desk — v2.2</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'">
@@ -9930,7 +9952,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.1</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.2</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -9941,7 +9963,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.1</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.2</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -11314,6 +11336,7 @@ function _tabPackGet(tab) {
   return _tabPackInflight[tab];
 }
 async function fetchSheet(sheetId, sheetName, gid, tq, opt) {
+  if (typeof CONFIG !== 'undefined' && sheetId === CONFIG.backendSheetId && sheetName === CONFIG.tabs.visits) return SalesDesk.visits(tq);
   if (typeof CONFIG !== 'undefined' && sheetId === CONFIG.backendSheetId && !tq && !gid && _TAB_PACK_TABS[sheetName] && _cfgPackOn()) {
     try { return await _tabPackGet(sheetName); }
     catch (e) { console.warn('[tabPack] ถอยไปอ่านชีทตรง:', e && e.message); }
@@ -63211,7 +63234,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v2.1';window.RS_BASE='v8.787';window.RS_PILOT=true;
+window.RS_VER='v2.2';window.RS_BASE='v8.787';window.RS_PILOT=true;
 /* ===== Rattana Sales · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Rattana Sales App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -63606,6 +63629,7 @@ window.RS_VER='v2.1';window.RS_BASE='v8.787';window.RS_PILOT=true;
     window.fetchSheet = function (sheetId, sheetName, gid, tq, opt) {
       var self = this, args = arguments;
       try {
+        if (sheetId === CONFIG.backendSheetId && sheetName === CONFIG.tabs.visits) return SalesDesk.visits(tq);
         if (sheetId === CONFIG.backendSheetId) {
           var isQuotaToday = sheetName === CONFIG.tabs.order && typeof tq === 'string' && /\bA = "\d{4}\/\d{2}\/\d{2}"/.test(tq) && /\bJ = "/.test(tq);
           if (isQuotaToday) {
@@ -70755,6 +70779,7 @@ window._rsSdImgErr = function (im) {
    ⚠️ กติกา: ปล่อยเวอร์ชันไหน เพิ่มรายการ "บนสุด" ของ RS_WN ก่อน push (push.py เช็ค · ไม่มีข้อของเวอร์ชันใหม่ = ไม่ push)
    ภาษาคน: หน้าไหน + ทำอะไร · ห้ามชื่อฟังก์ชัน/คอลัมน์/ศัพท์เทคนิค · วันที่ YYYY-MM-DD */
 window.RS_WN = [
+  { v: '2.2', d: '2026-12-25', page: 'ร้านค้า + ทีม', txt: 'เช็คอินแสดงเฉพาะที่กดในแอปนี้ ไม่ดึงเช็คอินจากแอปขายเดิมแล้ว' },
   { v: '2.1', d: '2026-12-25', page: 'ร้านค้า', txt: 'เอาการสุ่มถ่ายตะกร้าและสุ่มถ่ายป้ายราคาออกแล้ว เช็คอิน คีย์ออเดอร์ และเช็คเอาท์ได้เลย' },
   { v: '2.0', d: '2026-12-25', page: 'Sales Desk', txt: 'แอปนี้หน้าตาเหมือน Rattana Sales แต่แยกกัน ออเดอร์และเช็คอินที่คีย์ที่นี่ไม่ถูกนำไปเปิดบิล แตะป้าย ไม่เปิดบิล บนหัวแอปเพื่อดูรายการที่คีย์' },
   { v: '4.49', d: '2026-12-24', page: 'แถบตะกร้า', txt: 'แถวยอดที่ต้องจดเพิ่ม บอกชัดขึ้นว่า ต้องจดเพิ่มอีกเท่านี้ วันนี้ถึงคุ้มการส่ง' },
