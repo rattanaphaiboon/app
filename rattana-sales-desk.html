@@ -76,7 +76,7 @@
     var out = [], r0 = rows[0] || {};
     for (var i = 0; i === 0 || i < rows.length; i += 100) {
       var id = oid + (i ? '-' + (i / 100 + 1) : '');
-      out.push({ id: id, type: 'order', date: S(r0['วัน']).replace(/\//g, '-').slice(0, 10), wh: S(r0['คลังส่ง'] || r0['คลัง']), shopId: S(r0['รหัสร้าน']), shopName: S(r0['ชื่อร้าน']), by: S(r0['ชื่อ-สกุล']),
+      out.push({ id: id, oid: oid, part: i, type: 'order', date: S(r0['วัน']).replace(/\//g, '-').slice(0, 10), wh: S(r0['คลังส่ง'] || r0['คลัง']), shopId: S(r0['รหัสร้าน']), shopName: S(r0['ชื่อร้าน']), by: S(r0['ชื่อ-สกุล']),
         lines: rows.slice(i, i + 100).map(function (r) {
           var free = S(r['รูปแบบ']) === 'แถม', u = S(r['หน่วย']);
           return { name: (free ? 'แถม ' : '') + S(r['ชื่อสินค้า']), code: S(r['Barcode']), unit: UNIT(u), qty: N(r['จำนวน']), price: free ? 0 : N(r['ราคา']), tier: free ? 'แถม' : '' };
@@ -85,13 +85,19 @@
     }
     return out;
   }
+  /* แถวเต็มของใบนี้ สำหรับลงแท็บ Order · แถวที่ยกเลิกส่งไปกับส่วนแรก */
+  function orderRows(e) {
+    var oid = e.oid || e.id, a = ROW()[oid], p = e.part || 0; if (!a) return null;
+    return slim((a.r || []).slice(p, p + 100).concat(p ? [] : a.x || []).map(function (r, i) { return Object.assign({}, r, { orderId: oid, lineId: S(r.lineId) || oid + '-L' + (p + i + 1) }); }));
+  }
+  function needOrd(e) { return e.type === 'order' && e.ord !== e.updated && !!orderRows(e); }
   function saveOrder(rows) {
     var by = {}, all = ROW(), n = 0;
     rows.forEach(function (r) { var o = S(r.orderId); if (o) (by[o] = by[o] || []).push(r); });
     Object.keys(by).forEach(function (o) {
       var cur = (all[o] && all[o].r) || [], at = {}; cur.forEach(function (r, i) { at[S(r.lineId)] = i; });
       by[o].forEach(function (r) { var l = S(r.lineId); n++; if (l && l in at) cur[at[l]] = r; else { if (l) at[l] = cur.length; cur.push(r); } });
-      all[o] = { t: Date.now(), r: cur };
+      all[o] = { t: Date.now(), r: cur, x: (all[o] && all[o].x) || [] };
     });
     var old = Date.now() - 14 * 864e5; Object.keys(all).forEach(function (o) { if (all[o].t < old) delete all[o]; });
     wr(K('rows'), all);
@@ -100,8 +106,9 @@
   }
   function cancelOrder(b) {
     var all = ROW(), o = all[S(b.orderId)]; if (!o) return null;
-    var ln = (b.cancelLineIds || []).map(S), bc = (b.cancelledBarcodes || []).map(S), n0 = o.r.length;
+    var ln = (b.cancelLineIds || []).map(S), bc = (b.cancelledBarcodes || []).map(S), n0 = o.r.length, r0 = o.r;
     o.r = !ln.length && !bc.length ? [] : o.r.filter(function (r) { return ln.indexOf(S(r.lineId)) < 0 && bc.indexOf(S(r.Barcode)) < 0; });
+    o.x = (o.x || []).concat(r0.filter(function (r) { return o.r.indexOf(r) < 0; }).map(function (r) { return Object.assign({}, r, { 'ยกเลิก': 'ยกเลิกออเดอร์' }); }));
     wr(K('rows'), all);
     var e = orderEnt(S(b.orderId), o.r); if (!o.r.length) { var p = ENT()[S(b.orderId)]; if (p) e = [Object.assign({}, p, { status: 'cancelled' })]; } putEnt(e);
     return { ok: true, cancelled: n0 - o.r.length, updated: n0 - o.r.length };
@@ -190,18 +197,22 @@
     if (busy || !who()) return busy;
     var tk = RAW.getItem(K('tok')), kE = K('ent'), kT = K('tok'), w = who();
     if (!tk && !CRED) { ERR = 'ออกจากระบบแล้วเข้าใหม่ 1 ครั้ง เพื่อเริ่มเก็บขึ้นชีตกลาง ตอนนี้เก็บในเครื่องนี้'; paint(); return; }
-    var m = ENT(), out = Object.keys(m).map(function (i) { return m[i]; }).filter(function (e) { return !e.synced; }).slice(0, 100), sent = {}; out.forEach(function (e) { sent[e.id] = e.updated; });
+    var srv = RAW.getItem('rsdk_srv') === '2', m = ENT(), no = 0, sent = {};
+    var out = Object.keys(m).map(function (i) { return m[i]; }).filter(function (e) { var od = needOrd(e); return (!e.synced || (srv && od)) && (e.type !== 'order' || ++no <= 15); }).slice(0, 100);
+    out.forEach(function (e) { sent[e.id] = e.updated; }); out = out.map(function (e) { return e.type === 'order' ? Object.assign({}, e, { rows: orderRows(e) || [] }) : e; });
     busy = F(SAVE_URL, { method: 'POST', body: JSON.stringify(Object.assign(CRED ? { credential: CRED } : { token: tk }, { entries: out })) }).then(function (r) { return r.json(); }).then(function (r) {
       if (who() !== w) return; CRED = '';
       if (!r.ok) { if (r.auth) RAW.removeItem(kT); throw new Error(r.error); }
-      RAW.setItem(kT, r.token); ERR = ''; TEAM = r.entries || [];
-      var c = rd(kE, {}), ok = {}; (r.saved || []).forEach(function (i) { ok[i] = 1; });
+      RAW.setItem(kT, r.token); ERR = r.orderError ? 'ออเดอร์ยังไม่ลงแท็บ Order: ' + S(r.orderError) : !r.orderTab ? 'ออเดอร์ยังไม่ลงแท็บ Order เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : '';
+      if (r.orderTab) RAW.setItem('rsdk_srv', '2'); else RAW.removeItem('rsdk_srv'); TEAM = r.entries || [];
+      var c = rd(kE, {}), ok = {}; (r.saved || []).forEach(function (i) { ok[i] = 1; }); (r.ordered || []).forEach(function (i) { if (c[i]) c[i].ord = sent[i]; });
+      if (r.orderTab && (!srv || (r.ordered || []).length) && Object.values(c).some(needOrd)) setTimeout(sync, 1500);
       var old = Date.now() - 30 * 864e5; Object.keys(c).forEach(function (i) { var e = c[i]; if (ok[i] && sent[i] === e.updated) e.synced = true; if (e.synced && e.updated < old) delete c[i]; });
       wr(kE, c);
     }).catch(function (e) { ERR = 'ยังส่งขึ้นชีตกลางไม่ได้: ' + S(e && e.message); }).then(function () { busy = null; paint(); });
     return busy;
   }
-  window.addEventListener('online', sync); setInterval(function () { if (!document.hidden && Object.values(ENT()).some(function (e) { return !e.synced; })) sync(); }, 60000);
+  window.addEventListener('online', sync); setInterval(function () { if (!document.hidden && Object.values(ENT()).some(function (e) { return !e.synced || needOrd(e); })) sync(); }, 60000);
 
   /* ---------- 5 หน้า "คีย์ในแอปนี้" ---------- */
   function esc(s) { return S(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
@@ -220,7 +231,7 @@
       + (a.map(function (e) {
         var sum = (e.lines || []).reduce(function (s, x) { return s + x.qty * x.price; }, 0);
         return row((e.type === 'order' ? 'ออเดอร์ ' + esc(e.id) : 'เยี่ยมร้าน') + ' · ' + esc(e.shopName) + (e.type === 'order' ? ' · ' + sum.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' บาท' : ''),
-          [esc(e.date), esc(e.by), e.status === 'cancelled' ? 'ยกเลิก' : '', esc(e.result), e.synced ? 'ขึ้นชีตกลางแล้ว' : 'อยู่ในเครื่องนี้'].filter(Boolean).join(' · ') + (e.lines || []).map(function (x) { return '<br>' + esc(x.name) + ' ' + x.qty + ' ' + esc(UN[x.unit] || x.unit); }).join(''));
+          [esc(e.date), esc(e.by), e.status === 'cancelled' ? 'ยกเลิก' : '', esc(e.result), e.type === 'order' && e.ord && e.ord === e.updated ? 'ลงแท็บ Order แล้ว' : e.type === 'order' && l[e.id] ? 'ยังไม่ลงแท็บ Order' : e.synced ? 'ขึ้นชีตกลางแล้ว' : 'อยู่ในเครื่องนี้'].filter(Boolean).join(' · ') + (e.lines || []).map(function (x) { return '<br>' + esc(x.name) + ' ' + x.qty + ' ' + esc(UN[x.unit] || x.unit); }).join(''));
       }).join('') || '<p class="rt-caption">ยังไม่มีออเดอร์หรือเช็คอิน</p>')
       + (ms.length ? '<h3 class="rt-h4">อื่นๆ (อยู่ในเครื่องนี้เท่านั้น)</h3>' + ms.map(function (x) { var d = new Date(x.t), p = function (n) { return ('0' + n).slice(-2); }; return row(esc(KEEP[x.a] || x.a), d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())); }).join('') : '');
   }
@@ -247,7 +258,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales Desk — v2.2</title>
+<title>Rattana Sales Desk — v2.3</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'">
@@ -9952,7 +9963,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.2</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.3</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -9963,7 +9974,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.2</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.3</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -63234,7 +63245,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v2.2';window.RS_BASE='v8.787';window.RS_PILOT=true;
+window.RS_VER='v2.3';window.RS_BASE='v8.787';window.RS_PILOT=true;
 /* ===== Rattana Sales · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Rattana Sales App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -70779,6 +70790,7 @@ window._rsSdImgErr = function (im) {
    ⚠️ กติกา: ปล่อยเวอร์ชันไหน เพิ่มรายการ "บนสุด" ของ RS_WN ก่อน push (push.py เช็ค · ไม่มีข้อของเวอร์ชันใหม่ = ไม่ push)
    ภาษาคน: หน้าไหน + ทำอะไร · ห้ามชื่อฟังก์ชัน/คอลัมน์/ศัพท์เทคนิค · วันที่ YYYY-MM-DD */
 window.RS_WN = [
+  { v: '2.3', d: '2026-12-25', page: 'ออเดอร์', txt: 'ออเดอร์ที่คีย์ในแอปนี้ลงแท็บ Order ในชีต Order ชั่วคราว' },
   { v: '2.2', d: '2026-12-25', page: 'ร้านค้า + ทีม', txt: 'เช็คอินแสดงเฉพาะที่กดในแอปนี้ ไม่ดึงเช็คอินจากแอปขายเดิมแล้ว' },
   { v: '2.1', d: '2026-12-25', page: 'ร้านค้า', txt: 'เอาการสุ่มถ่ายตะกร้าและสุ่มถ่ายป้ายราคาออกแล้ว เช็คอิน คีย์ออเดอร์ และเช็คเอาท์ได้เลย' },
   { v: '2.0', d: '2026-12-25', page: 'Sales Desk', txt: 'แอปนี้หน้าตาเหมือน Rattana Sales แต่แยกกัน ออเดอร์และเช็คอินที่คีย์ที่นี่ไม่ถูกนำไปเปิดบิล แตะป้าย ไม่เปิดบิล บนหัวแอปเพื่อดูรายการที่คีย์' },
