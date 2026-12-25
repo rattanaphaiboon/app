@@ -17,7 +17,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales — v8.821</title>
+<title>Rattana Sales — v8.822</title>
 <script>
 /* v8.817 (T-0209-1 · Surat 2026-12-24 "ก ทำเลย"): ส่ง error + อาการค้างขึ้นหลังบ้าน (แท็บ ClientErrors · action clientErr)
    ทำไม: เซลแจ้ง "แอปค้างกดอะไรไม่ได้" (T-0171-1 · T-0209-1 iPhone) แต่เปิดบนคอมไม่เคยเจอ = ไม่มีร่องรอยจากเครื่องจริง
@@ -7544,7 +7544,7 @@ body.dark .rs-pbill.bad{background:rgba(248,113,113,.2);color:#fca5a5}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v8.821 · 2026-12-25</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v8.822 · 2026-12-25</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -7555,7 +7555,7 @@ body.dark .rs-pbill.bad{background:rgba(248,113,113,.2);color:#fca5a5}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v8.821</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v8.822</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -9352,15 +9352,70 @@ async function idbClear() {
   });
 }
 
+/* ═══ v8.822 (T-0209-1): ก้อนใหญ่ที่โหลดใหม่ได้ → IndexedDB · localStorage เหลือไว้ให้ของที่หายไม่ได้
+   วัดบน WebKit (แบบ iPhone): localStorage จุได้ ~2.6 ล้านตัวอักษร ใช้ร่วมกันทุกแอปใต้ /app → แค่ cache ก็เต็ม
+   → คิวบิลค้างส่ง/ตะกร้า/แถวเยี่ยมร้านเขียนไม่ลง · ก้อนเกิน CACHE_IDB_MIN ตัวอักษรเก็บที่ rsa_cache (เป็นข้อความ JSON)
+   ทุกตัว fail-open + มี timeout (iOS เคยเปิด IndexedDB ค้างไม่ตอบ) → อ่านไม่ได้ = โหลดจากชีทตามปกติ */
+const CACHE_IDB_MIN = 30000;
+function _cbDo(mode, fn, ms) {
+  return new Promise(function (resolve) {
+    let done = false; const fin = function (v) { if (!done) { done = true; resolve(v); } };
+    setTimeout(function () { fin(null); }, ms || 3000);
+    getIdb().then(function (db) {
+      if (!db) return fin(null);
+      const tx = db.transaction('cache', mode); const rq = fn(tx.objectStore('cache'));
+      if (mode === 'readonly') rq.onsuccess = function () { fin(rq.result == null ? null : rq.result); };
+      else tx.oncomplete = function () { fin(true); };
+      tx.onerror = tx.onabort = function () { fin(null); };
+    }).catch(function () { fin(null); });
+  });
+}
+function _cbGet(k) { return _cbDo('readonly', function (st) { return st.get(k); }); }
+function _cbSet(k, v) { return _cbDo('readwrite', function (st) { return st.put(v, k); }, 20000); }
+function _cbDel(k) { return _cbDo('readwrite', function (st) { return st.delete(k); }); }
+async function _cbClear() {   // ล้างทุกก้อน ยกเว้นสิทธิ์ขายปลีก (ชุดสำรองตอนหลังบ้านล่ม — v8.767)
+  const keep = await _cbGet('rsa_eaAllow');
+  await _cbDo('readwrite', function (st) { const r = st.clear(); if (keep) st.put(keep, 'rsa_eaAllow'); return r; });
+}
+
+/* ชื่อ cache ที่ลบได้เสมอ (โหลดใหม่จากชีท) — ระบุชื่อ ❌ ห้ามเปลี่ยนเป็น "ลบทุก rsa_ ยกเว้น…" เพราะเคยลบของค้างส่งที่ลืมใส่ข้อยกเว้น */
+const _CACHE_RE = /^rsa_(products|customers?|orders|visits|users|promotions?|dataCenter|dashConfig|groupTargets|focusRules|factoryShortage|priceOverrides|syncStatus|debtData|debtAppr|cnApp|cnDman|boFactoryNotes|holidays|kpiCfg|kpiTeam|paySlips|skuClosed|skuSwap|specAppr|subGroups|vendorDataV1|returnPolicy|dreco_.*|custHist.*)$/;
+function _lsPurgeCache() {
+  let n = 0;
+  try { Object.keys(localStorage).forEach(function (k) { if (_CACHE_RE.test(k)) { localStorage.removeItem(k); n++; } }); } catch (e) {}
+  return n;
+}
+/* เขียนของที่ "หายไม่ได้" ลง localStorage: ลง = จบ · เต็ม → ลบ cache แล้วลองใหม่ → ปล่อยที่กันไว้แล้วลองใหม่ → ยังไม่ลงค่อย throw (ผู้เรียกเดิมมีทางเตือน) */
+const _LS_BALLAST = 'rsa_ballast', _LS_BALLAST_LEN = 200000;
+function _lsPut(k, v) {
+  try { localStorage.setItem(k, v); return true; } catch (e0) {}
+  if (_lsPurgeCache()) { try { localStorage.setItem(k, v); return true; } catch (e1) {} }
+  try { localStorage.removeItem(_LS_BALLAST); } catch (e2) {}
+  localStorage.setItem(k, v);
+  console.warn('[storage] ที่เก็บเต็ม — ใช้ที่กันไว้เพื่อบันทึก', k);
+  return true;
+}
+/* ที่กันไว้: แอปอื่นใต้ /app กินที่จนเต็มได้ (เราลบของเขาไม่ได้) → จองไว้ ~200,000 ตัวอักษรให้คิวค้างส่งใช้ยามเต็ม */
+function _lsReserve() {
+  try { if (!localStorage.getItem(_LS_BALLAST)) localStorage.setItem(_LS_BALLAST, 'x'.repeat(_LS_BALLAST_LEN)); } catch (e) {}
+}
+/* เปิดแอป: ย้ายสิทธิ์ขายปลีกเข้า IndexedDB · ลบสำเนาก้อนใหญ่ของรุ่นเก่า · จองที่ */
+(function () {
+  try {
+    const ea = localStorage.getItem('rsa_eaAllow');
+    if (ea && ea.length > CACHE_IDB_MIN) _cbSet('rsa_eaAllow', ea).then(function (ok) { if (ok) try { localStorage.removeItem('rsa_eaAllow'); } catch (e) {} });
+    Object.keys(localStorage).forEach(function (k) { if (_CACHE_RE.test(k) && (localStorage.getItem(k) || '').length > CACHE_IDB_MIN) localStorage.removeItem(k); });
+  } catch (e) {}
+  setTimeout(_lsReserve, 1500); setInterval(_lsReserve, 5 * 60000);
+})();
+
 async function cacheGet(key, ttl) {
-  // Memory cache for large keys (no disk I/O — much faster)
-  if (LARGE_KEYS.has(key) || MEM_ONLY_KEYS.has(key) || (_memCache[key] && !localStorage.getItem('rsa_' + key))) {
-    const item = _memCache[key];
-    if (item && (Date.now() - item.ts) < ttl) return item.data;
-    return null;
-  }
-  // localStorage for small keys
-  try { const i = JSON.parse(localStorage.getItem('rsa_'+key)); if (i && (Date.now()-i.ts) < ttl) return i.data; } catch {}
+  const ok = function (it) { return it && (Date.now() - it.ts) < ttl; };
+  const m = _memCache[key];
+  if (ok(m)) return m.data;
+  if (LARGE_KEYS.has(key) || MEM_ONLY_KEYS.has(key)) return null;
+  try { const i = JSON.parse(localStorage.getItem('rsa_' + key)); if (ok(i)) return i.data; } catch (e) {}
+  try { const raw = await _cbGet('rsa_' + key); if (raw) { const i = JSON.parse(raw); if (ok(i)) return i.data; } } catch (e) {}
   return null;
 }
 
@@ -9368,7 +9423,6 @@ async function cacheGet(key, ttl) {
    ต้นเหตุ: debtAppr (2.26 ล้าน) + cnApp (1.16 ล้าน) ถูกเก็บลงเครื่องทั้งที่หมดอายุใน 45–120 วิ = เก็บไว้ไม่ได้ใช้
    → 2 ก้อนนี้ถือในหน่วยความจำอย่างเดียว + ก้อนไหนเกิน 1 ล้านตัวอักษรไม่ลงเครื่อง + ล้างสำเนาเก่าที่ค้าง */
 const MEM_ONLY_KEYS = new Set(['debtAppr', 'cnApp']);
-const CACHE_LS_MAX = 1000000;
 try { ['rsa_debtAppr', 'rsa_cnApp'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
 async function cacheSet(key, data) {
   const item = { ts: Date.now(), data };
@@ -9378,18 +9432,16 @@ async function cacheSet(key, data) {
   }
   let _js;
   try { _js = JSON.stringify(item); } catch (e) { _memCache[key] = item; return true; }
-  if (_js.length > CACHE_LS_MAX) {
+  // v8.822: ใหญ่ → IndexedDB (ไม่รอเขียนเสร็จ — ระหว่างนั้นอ่านจาก _memCache) · เล็ก → localStorage
+  if (_js.length > CACHE_IDB_MIN) {
     _memCache[key] = item;
     try { localStorage.removeItem('rsa_' + key); } catch (e) {}
+    _cbSet('rsa_' + key, _js).then(function (ok) { if (ok && _memCache[key] === item) delete _memCache[key]; });
     return true;
   }
-  try {
-    localStorage.setItem('rsa_'+key, _js);
-    return true;
-  } catch (e) {
-    console.warn('Cache write failed for', key, '— trying IndexedDB instead');
-    return idbSet('rsa_'+key, item);
-  }
+  _cbDel('rsa_' + key);   // เคยใหญ่แล้วเล็กลง — กันของเก่าใน IndexedDB
+  try { localStorage.setItem('rsa_' + key, _js); delete _memCache[key]; } catch (e) { _memCache[key] = item; }
+  return true;
 }
 
 /* v8.771 (handoff 26/11): ปุ่มโหลดใหม่/ออกจากระบบ/ตัวล้างเมื่อเครื่องเต็ม เคยลบทุก rsa_ รวมของค้าง (คิว · ใบเสร็จ · เยี่ยมร้าน) = หายถาวร
@@ -9397,12 +9449,17 @@ async function cacheSet(key, data) {
 function _rsaKeep(k) {
   return k === 'rsa_write_queue' || k.indexOf('rsa_submit_') === 0 || k === 'rsa_pending_orders' || k === 'rsa_visit_log'
     || k === 'rsa_cart_draft' || k === 'rsa_cart_parked' || k === 'rsa_stuck_reported' || k.indexOf('rsa_dbp') === 0
-    || k === 'rsa_resend_cd' || k === 'rsa_sq_min' || k === 'rsa_eaAllow' || k === 'rsa_pilot_force' || k === 'rsa_prodpack';
+    || k === 'rsa_resend_cd' || k === 'rsa_sq_min' || k === 'rsa_eaAllow' || k === 'rsa_pilot_force' || k === 'rsa_prodpack'
+    // v8.822: ของค้างส่งที่เคยตกหล่น — กด 🔄/ออกจากระบบ แล้วโดนลบทั้งที่ยังไม่ถึงหลังบ้าน
+    || k === 'rsa_debtReqRetry' || k === 'rsa_sb_pending' || k === 'rsa_ps_track_q' || k === 'rsa_oid_renamed' || k.indexOf('rsa_rp') === 0
+    || k.indexOf('rsa_write_queue') === 0 || k === 'rsa_ballast';
 }
 window._rsaKeep = _rsaKeep;
 const cacheClear = async () => {
   Object.keys(localStorage).filter(k=>k.startsWith('rsa_') && !_rsaKeep(k)).forEach(k=>localStorage.removeItem(k));
+  Object.keys(_memCache).forEach(k => { if (!LARGE_KEYS.has(k) && !MEM_ONLY_KEYS.has(k) && k !== 'eaAllow') delete _memCache[k]; });   // v8.822: กด 🔄 ต้องได้ของใหม่
   await idbClear();
+  await _cbClear();
 };
 
 async function fetchWithCache(key, fetcher, ttl) {
@@ -9951,6 +10008,7 @@ async function enterApp() {
   try {
     const cached = await idbGet('all');
     if (cached && cached.ts && (Date.now() - cached.ts < 24*60*60*1000)) {
+      window._snapHave = { sig: cached.sig || '', ts: cached.ts };   // v8.822
       if (cached.customers)   { SHEET_DATA.customers   = cached.customers;   window._loadingState.customers = 'loaded'; }
       if (cached.products)    { SHEET_DATA.products    = cached.products;    window._loadingState.products = 'loaded'; window._prodSyncMs = cached.prodSyncMs || 0; }   // v8.663: snapshot เก่าไม่มีค่า = 0 = heartbeat โหลดใหม่ให้
       if (cached.promotions)  { SHEET_DATA.promotionsRaw = (cached.promotions||[]); SHEET_DATA.promotions  = (cached.promotions||[]).filter(_promoLive);  window._loadingState.promotions = 'loaded'; }   // v8.98: กรองคลัง/หมดอายุตอนโหลด cache ด้วย (เดิม assign ตรง → เซลเห็นโปรคลังอื่น)
@@ -10014,7 +10072,7 @@ async function loadProgressively() {
       console.log('[boot] role self-healed from Users sheet:', _hp.oldRole, '→', _hp.newRole);
       // v8.210: role เปลี่ยน → customer scope เปลี่ยน (Wave 1 เพิ่ง fetch ด้วย role เก่า → ชุดลูกค้าผิด scope/ค้างเยอะ) → re-fetch ลูกค้า scope ใหม่ + re-hydrate
       try {
-        delete _memCache['customer']; try { localStorage.removeItem('rsa_customer'); } catch {}
+        delete _memCache['customer']; try { localStorage.removeItem('rsa_customer'); } catch {} await _cbDel('rsa_customer');
         const _cust = await fetchCustomersScoped();
         if (Array.isArray(_cust) && _cust.length) { SHEET_DATA.customers = _cust; cacheSet('customer', _cust); hydrateShopsFromSheet(); }
       } catch (e2) { console.warn('[boot] customer re-fetch after role heal failed:', e2); }
@@ -10128,23 +10186,35 @@ async function loadProgressively() {
     // v8.218: ชีทโหลดครบแล้ว → กระทบยอดออเดอร์ค้าง + ส่งซ้ำที่ยังไม่ลงชีท (idempotent ผ่าน lineId)
     try { await _recoverPendingOrders(); } catch (e) { console.warn('recoverPending:', e); }
     try {
+      /* v8.822: ข้อมูลเหมือนชุดที่เก็บไว้ → ไม่เขียนซ้ำ · การคัดลอกสินค้า 13,584 แถวลงเครื่องทุกครั้งที่เปิด ดันแรมเพิ่ม ~100MB (วัดบน WebKit) */
+      const _sig = _snapSig(), _h = window._snapHave;
+      if (_sig && _h && _h.sig === _sig && Date.now() - _h.ts < 6 * 3600000) { console.log('[boot] IndexedDB snapshot ไม่เปลี่ยน — ข้าม'); return; }
       await idbSet('all', {
         ts: Date.now(),
+        sig: _sig,
         customers: SHEET_DATA.customers || [],
         products: SHEET_DATA.products || [],
         prodSyncMs: window._prodSyncMs || 0,   // v8.663
         promotions: SHEET_DATA._promosAll || [],   // v8.668: ทั้งก้อน — ไม่ใช่เฉพาะโปรของร้านที่เปิดอยู่ตอนเซฟ
-        orders: SHEET_DATA.orders || [],
-        users: SHEET_DATA.users || [],
+        users: SHEET_DATA.users || [],   // v8.822: เลิกเก็บ orders (ไม่เคยอ่านกลับตั้งแต่ v5.0)
         dataCenter: SHEET_DATA.dataCenter || {},
         groupTargets: SHEET_DATA.groupTargets || [],
         dashboardConfig: SHEET_DATA.dashboardConfig || [],
       });
-      console.log('[boot] IndexedDB cache saved (' + (SHEET_DATA.orders||[]).length + ' orders)');
+      console.log('[boot] IndexedDB cache saved');
     } catch (e) { console.warn('idb save:', e); }
   });
 }
 
+/* v8.822: ลายเซ็นของชุดที่เก็บ — ผู้ใช้ + รุ่นก้อนสินค้า + ราคาปรับ + โปร + ลูกค้า + ทะเบียนผู้ใช้ · ไม่รู้รุ่น = '' (เขียนเสมอ) */
+function _snapSig() {
+  try {
+    const st = window._prodPackInfo && window._prodPackInfo.stamp;   // รุ่นของก้อนสินค้า (เปลี่ยนเมื่อซิงค์ใหม่) · ไม่ได้มาจากก้อน = เขียนเสมอ
+    if (!st || !(SHEET_DATA.products || []).length) return '';
+    const h = function (x) { const t = JSON.stringify(x || []); let a = 0; for (let i = 0; i < t.length; i++) a = (a * 31 + t.charCodeAt(i)) | 0; return t.length + '.' + a; };
+    return [String((currentUser && currentUser.email) || ''), st, SHEET_DATA.products.length, h(SHEET_DATA.priceOverrides), h(SHEET_DATA._promosAll), h(SHEET_DATA.customers), h(SHEET_DATA.users)].join('|');
+  } catch (e) { return ''; }
+}
 // Re-render the active screen (called after data loads)
 function rerenderCurrentScreen() {
   const screens = document.querySelectorAll('.screen.active');
@@ -11015,7 +11085,7 @@ function _debtReqPayload(shopId, orderId, cartTotal) {
   };
 }
 function _debtRetryLoad() { try { return JSON.parse(localStorage.getItem(_DEBT_RETRY_KEY) || '[]') || []; } catch (e) { return []; } }
-function _debtRetrySave(q) { try { localStorage.setItem(_DEBT_RETRY_KEY, JSON.stringify((q || []).slice(-30))); } catch (e) {} }
+function _debtRetrySave(q) { try { _lsPut(_DEBT_RETRY_KEY, JSON.stringify((q || []).slice(-30))); } catch (e) {} }
 // กันซ้ำด้วย ร้าน+เลขใบ — คำขอตอนเช็คอินไม่มีเลขใบ (คีย์เป็น "ร้าน|") จึงยังแยกจากคำขอตอนคีย์ใบได้
 function _debtReqKey(p) { return String((p && p.shopCode) || '') + '|' + String((p && p.billId) || ''); }
 function _debtRetryPush(payload) {
@@ -15677,7 +15747,7 @@ const writeQueue = {
     }
   },
   // v8.359: คืน true/false — เดิมกลืน error เงียบ (localStorage เต็ม quota = ของหาย แต่ยังขึ้น toast "บันทึกไว้แล้ว" = ✅ ปลอมอีกชั้น)
-  save(q)    { try { localStorage.setItem(this.KEY, JSON.stringify(q)); return true; } catch (e) { console.error('[WriteQueue] save failed:', e && e.message); return false; } },
+  save(q)    { try { _lsPut(this.KEY, JSON.stringify(q)); return true; } catch (e) { console.error('[WriteQueue] save failed:', e && e.message); return false; } },
   count()    { return this.get().length; },
 
   // v8.359: คืน true = เข้าคิวจริง (ข้อมูลปลอดภัย จะ resend เอง) · false = เข้าคิวไม่ได้ (caller ต้องบอกเซลตามจริง ห้ามขึ้น ✅)
@@ -16852,20 +16922,9 @@ function _saveCartDraft() {
     const json = JSON.stringify({ syncMark: window._sbSyncMark || null, cart, orderDraft: odSave, visit, currentShopId, checkedOut: _coFlag, draftOrderId: window._draftOrderId || '', ts: Date.now() });   // v8.388: + draftOrderId (SB net — id เดิมข้าม reload)
     let saved = false;
     try {
-      localStorage.setItem('rsa_cart_draft', json);
+      _lsPut('rsa_cart_draft', json);   // v8.822: เต็ม → ลบเฉพาะ cache (รายชื่อ _CACHE_RE) + ใช้ที่กันไว้ · เดิม (v8.121) ลบทุก rsa_ ซึ่งโดนของค้างส่งบางตัวด้วย
       saved = true;
-    } catch (quotaErr) {
-      // v8.121: ⚠️ ต้นเหตุจริง "ไม่เซฟ" — localStorage เต็ม (rsa_orders ออเดอร์ทั้งบริษัท + visits/users/promotion/ฯลฯ)
-      //   v8.120 ลบแค่ rsa_orders/rsa_all "ยังไม่พอ" (เครื่องจริงยัง QuotaExceeded ซ้ำ → เห็น toast แดง)
-      //   แก้: ลบ "ทุก" cache rsa_ ยกเว้น cart_draft (ของสำคัญ) เปิดที่ให้เซฟตะกร้า — cache ที่ลบ boot โหลดใหม่อยู่แล้ว
-      //   ✅ ปลอดภัยต่อสต็อค: products/customers อยู่ใน memory (LARGE_KEYS) ไม่ใช่ localStorage จึง "ไม่ทำสต็อคหาย"
-      try {
-        Object.keys(localStorage)
-          .filter(k => k.indexOf('rsa_') === 0 && k !== 'rsa_cart_draft' && !_rsaKeep(k))   // v8.771
-          .forEach(k => { try { localStorage.removeItem(k); } catch(e) {} });
-      } catch(e) {}
-      try { localStorage.setItem('rsa_cart_draft', json); saved = true; } catch(e2) { saved = false; }   // retry หลัง purge หมด
-    }
+    } catch (quotaErr) { saved = false; }
     // v8.133: ถอดตัวนับ rsa_save_count (v8.118 diagnostic) แล้ว
     // v8.121: เตือนเฉพาะตอน "มีของจริงแล้วเซฟไม่ได้จริงๆ" (boot/ตะกร้าว่าง ไม่ต้องเด้ง toast ให้ตกใจ)
     if (!saved && worthSaving) {
@@ -16980,7 +17039,7 @@ function _oidMapPut(oldId, newId) {
   const m = _oidMapGet(), now = Date.now();
   Object.keys(m).forEach(function (k) { if (!m[k] || now - (Number(m[k].ts) || 0) > 14 * 86400000) delete m[k]; });
   m[oldId] = { id: newId, ts: now };
-  try { localStorage.setItem(_OID_MAP_KEY, JSON.stringify(m)); } catch (e) {}
+  try { _lsPut(_OID_MAP_KEY, JSON.stringify(m)); } catch (e) {}
 }
 function _oidCur(id) {   // เลขปัจจุบันของใบ (ตามต่อหลายทอดได้)
   let cur = String(id || ''), m = null;
@@ -17253,7 +17312,7 @@ function _sbDraftSendNow() {
     const oid = window._draftOrderId || '';
     if (!oid) return;                                 // ไม่เคยมี draft — ไม่มีอะไรต้องส่ง/ลบ
     const payload = { action: 'sbDraftSync', orderId: oid, rows: rows };
-    try { localStorage.setItem('rsa_sb_pending', JSON.stringify(payload)); } catch (e) {}   // coalesce — เก็บตัวล่าสุดตัวเดียว
+    try { _lsPut('rsa_sb_pending', JSON.stringify(payload)); } catch (e) {}   // coalesce — เก็บตัวล่าสุดตัวเดียว
     /* v8.558: จำ "ที่กำลังส่งอยู่" ไว้ก่อน — แถบตะกร้าจะได้ขึ้นส้ม (กำลังสำรอง) ไม่ใช่แดงทั้งที่กำลังส่ง */
     window._sbSyncing = { n: rows.length, total: _cartTotalNow() };
     postToAppsScript(payload).then(function (res) {
@@ -17358,7 +17417,7 @@ function _loadCartDraft() {
     if (new Date(d.ts).toDateString() !== new Date().toDateString()) {
       try {
         if (savedCart.length || draftCount) {
-          localStorage.setItem('rsa_cart_parked', JSON.stringify({
+          _lsPut('rsa_cart_parked', JSON.stringify({
             shopId: d.currentShopId || '', shopName: '', n: savedCart.length,
             total: savedCart.reduce(function (s, c) { return s + (c.qty || 0) * (c.price || 0); }, 0),
             ts: d.ts, draftOrderId: d.draftOrderId || '', cart: savedCart, orderDraft: savedDraft
@@ -25395,7 +25454,7 @@ async function reloadShopsNow(btn) {
   var _orig = btn ? btn.textContent : '';
   try {
     if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังโหลดร้าน...'; }
-    try { delete _memCache['customer']; localStorage.removeItem('rsa_customer'); } catch (e) {}
+    try { delete _memCache['customer']; localStorage.removeItem('rsa_customer'); await _cbDel('rsa_customer'); } catch (e) {}
     var d = await fetchCustomersScoped();
     if (Array.isArray(d) && d.length) {
       SHEET_DATA.customers = d; cacheSet('customer', d); hydrateShopsFromSheet();
@@ -31616,7 +31675,7 @@ function _dbpLS(k, v) {
     try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; }
   }
   window._dbpMem[k] = v;
-  try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('[dbp] เก็บในเครื่องไม่ได้ (ที่เก็บเต็ม?) — ใช้หน่วยความจำแทน', k); }
+  try { if (v === null) localStorage.removeItem(k); else _lsPut(k, JSON.stringify(v)); } catch (e) { console.warn('[dbp] เก็บในเครื่องไม่ได้ (ที่เก็บเต็ม?) — ใช้หน่วยความจำแทน', k); }
   return null;
 }
 function _dbpMyOverdueShops() {
@@ -31709,7 +31768,7 @@ function _dbpPlanQueue(items) {
   try {
     const q = JSON.parse(localStorage.getItem(_DBP_PQ) || '[]');
     items.forEach(function (it) { if (it.docNo) q.push(Object.assign({ t: Date.now() }, it)); });
-    localStorage.setItem(_DBP_PQ, JSON.stringify(q.slice(-200)));
+    _lsPut(_DBP_PQ, JSON.stringify(q.slice(-200)));
   } catch (e) {}
   setTimeout(function () { try { _dbpPlanFlush(); } catch (e) {} }, 300);
 }
@@ -31738,7 +31797,7 @@ async function _dbpPlanFlush() {
         if (!j || j.ok === false) throw new Error((j && j.error) || 'savePlan fail');
       } catch (e) { keep.push(it); }
     }
-    try { localStorage.setItem(_DBP_PQ, JSON.stringify(keep)); } catch (e) {}
+    try { _lsPut(_DBP_PQ, JSON.stringify(keep)); } catch (e) {}
   } finally { window._dbpPlanBusy = false; }
 }
 window._dbpPlanFlush = _dbpPlanFlush;
@@ -31968,7 +32027,7 @@ function _rpDone(p, dataUrl) {
 /* ส่งรูป (หนัก) แยกคิวของตัวเอง — ไม่ผ่าน = ลองใหม่รอบหน้า (หลังบ้านกันซ้ำด้วย visitId) */
 const _RP_Q = 'rsa_rp_q';
 function _rpSendPhoto(item) {
-  try { const q = JSON.parse(localStorage.getItem(_RP_Q) || '[]'); q.push(item); localStorage.setItem(_RP_Q, JSON.stringify(q.slice(-6))); }
+  try { const q = JSON.parse(localStorage.getItem(_RP_Q) || '[]'); q.push(item); _lsPut(_RP_Q, JSON.stringify(q.slice(-6))); }
   catch (e) { postToAppsScript(Object.assign({ action: 'attachRandomPhoto' }, item), 1).catch(function () {}); return; }
   _rpFlush();
 }
@@ -36175,14 +36234,17 @@ window._extractDistrict = _extractDistrict;
 // โหลดทั้งแท็บครั้งเดียว/วัน → map { อำเภอ: rows[] } · null = ยังไม่โหลด · {} = โหลดแล้ว
 function _drecoMapLoad() {
   if (window._drecoMap) return window._drecoMap;
-  try { const raw = localStorage.getItem(_drecoDayKey()); if (raw) window._drecoMap = JSON.parse(raw) || null; } catch (e) {}
-  try { Object.keys(localStorage).forEach(k => { if (k.indexOf('rsa_dreco_') === 0 && k !== _drecoDayKey()) localStorage.removeItem(k); }); } catch (e) {}
   return window._drecoMap || null;
 }
 async function _drecoFetch() {
   if (window._drecoInflight) return;
   window._drecoInflight = true;
   try {
+    // v8.822: สำเนารายวันอยู่ใน IndexedDB (เดิม localStorage ~1 ล้านตัวอักษร)
+    try {
+      const raw = await _cbGet('dreco'); const c = raw ? JSON.parse(raw) : null;
+      if (c && c.day === _drecoDayKey() && c.map) { window._drecoMap = c.map; if (typeof _renderDistrictReco === 'function') _renderDistrictReco(); return; }
+    } catch (e) {}
     const rows = await fetchSheet(DRECO_SHEET_ID, 'DistrictReco');
     const map = {};
     (rows || []).forEach(r => {
@@ -36200,7 +36262,7 @@ async function _drecoFetch() {
       }
     });
     window._drecoMap = map;
-    try { localStorage.setItem(_drecoDayKey(), JSON.stringify(map)); } catch (e) {}
+    if (Object.keys(map).length) _cbSet('dreco', JSON.stringify({ day: _drecoDayKey(), map: map }));
     if (typeof _renderDistrictReco === 'function') _renderDistrictReco();
   } catch (e) { console.warn('[2b dreco] fetch', e && e.message); }
   finally { window._drecoInflight = false; }
@@ -37948,7 +38010,7 @@ function _vlogGet() {
   catch (e) { console.error('[visitLog] อ่านไม่ได้:', e && e.message); return []; }
 }
 function _vlogSave(list) {
-  try { localStorage.setItem(_VLOG_KEY, JSON.stringify(list)); return true; }
+  try { _lsPut(_VLOG_KEY, JSON.stringify(list)); return true; }
   catch (e) { console.error('[visitLog] เขียนไม่ได้:', e && e.message); return false; }
 }
 /* จดแถวที่ "ควรอยู่บนชีท" ลงดิสก์ — ไม่มีรูปในนี้ (รูปไปทาง attachVisitPhoto + คิวของตัวเอง) */
@@ -43235,7 +43297,7 @@ function _psQueuePush(item) {
   try {
     const q = JSON.parse(localStorage.getItem(_PS_Q) || '[]');
     q.push({ nonce: 'sa-ps-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), email: String((currentUser && currentUser.email) || ''), item: item, t: Date.now() });
-    localStorage.setItem(_PS_Q, JSON.stringify(q.slice(-50)));
+    _lsPut(_PS_Q, JSON.stringify(q.slice(-50)));
   } catch (e) {}
 }
 async function _psQueueFlush() {
@@ -51861,7 +51923,7 @@ window._giftEa03 = _giftEa03;
 //   เก็บใบเสร็จ (rows เต็ม) ตอนส่ง → verify (count) อัปเดตสถานะ → หน้าคีย์ถัดไปเทียบ lineId กับ SHEET_DATA.orders
 //   ขาด → เด้งแบนเนอร์บนสุด + ปุ่มส่งซ้ำ (re-POST · idempotent ลงเฉพาะที่ขาด) · ครบ → ลบใบเสร็จ
 function _swKey(orderId){ return 'rsa_submit_' + orderId; }
-function _swSave(rec){ try { localStorage.setItem(_swKey(rec.orderId), JSON.stringify(rec)); } catch (e) {} }
+function _swSave(rec){ try { _lsPut(_swKey(rec.orderId), JSON.stringify(rec)); } catch (e) {} }
 function _swGet(orderId){ try { return JSON.parse(localStorage.getItem(_swKey(orderId)) || 'null'); } catch (e) { return null; } }
 /* ═══ v8.801 (brief โควต้า 3 ชั้น ข้อ 5 · Code.gs v8.409): หลังบ้านปฏิเสธเพราะโควต้าศูนย์เกิน (quotaBlocked) = คำตอบสุดท้าย
    ใบนี้ไม่ได้ลงระบบ → เอาออกจากรายการรอส่ง + ลบใบเสร็จ (ไม่ส่งซ้ำ ไม่เข้าคิว) · ตะกร้าว่างและยังอยู่ร้านเดิม = ใส่ของกลับให้แก้แล้วส่งใหม่
@@ -52047,7 +52109,7 @@ function _persistPendingOrders() {
       .filter(o => o && o.id && !o._sheetConfirmed)              // v8.287: เก็บจนกว่ายืนยันในชีทจริง (กัน phantom "ส่งแล้ว" ที่ยังไม่ verify หลุด disk → restart แล้วหายเงียบ)
       .slice(0, 40)                                              // กัน localStorage โต (ใหม่สุดอยู่หน้า)
       .map(o => Object.assign({}, o, { isPushing: false }));     // เซฟแบบพร้อมส่งซ้ำ (boot ไม่มี promise วิ่ง)
-    if (keep.length) localStorage.setItem(_PENDING_ORDERS_KEY, JSON.stringify(keep));
+    if (keep.length) _lsPut(_PENDING_ORDERS_KEY, JSON.stringify(keep));
     else localStorage.removeItem(_PENDING_ORDERS_KEY);
   } catch (e) {}
 }
