@@ -242,6 +242,7 @@
     var a = Object.keys(m).map(function (i) { return m[i]; }).sort(function (x, y) { return y.updated - x.updated; }).slice(0, 200), ms = MISC().slice(0, 50);
     var row = function (h, s) { return '<div class="rt-list-row" style="display:block"><div class="rt-cell-main">' + h + '</div><div class="rt-cell-sub">' + s + '</div></div>'; };
     return '<p class="rt-caption">รายการที่นี่ไม่เข้าแอปขายเดิมและไม่ถูกนำไปเปิดบิล</p><p class="rt-caption">' + esc(ERR || (RAW.getItem(K('tok')) ? 'เก็บในชีตกลางของแอปนี้แล้ว' : 'กำลังตรวจ')) + '</p>' + (!RAW.getItem(K('tok')) && !CRED ? '<div id="sdGsi" style="margin:8px 0 14px"></div>' : '')
+      + (function (w) { return w.length ? '<h3 class="rt-h4">ยังไม่ลงชีต ' + w.length + ' ร้าน</h3>' + w.map(function (x) { return row(esc(x.name), esc(x.what)); }).join('') + '<h3 class="rt-h4">รายการทั้งหมด</h3>' : ''; })(stuck())
       + (a.map(function (e) {
         var sum = (e.lines || []).reduce(function (s, x) { return s + x.qty * x.price; }, 0);
         return row((e.type === 'order' ? 'ออเดอร์ ' + esc(e.id) : 'เยี่ยมร้าน') + ' · ' + esc(e.shopName) + (e.type === 'order' ? ' · ' + sum.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' บาท' : ''),
@@ -249,10 +250,47 @@
       }).join('') || '<p class="rt-caption">ยังไม่มีออเดอร์หรือเช็คอิน</p>')
       + (ms.length ? '<h3 class="rt-h4">อื่นๆ (อยู่ในเครื่องนี้เท่านั้น)</h3>' + ms.map(function (x) { var d = new Date(x.t), p = function (n) { return ('0' + n).slice(-2); }; return row(esc(KEEP[x.a] || x.a), d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())); }).join('') : '');
   }
-  function wait() { var m = ENT(); return Object.keys(m).filter(function (i) { return m[i].type === 'order' ? needOrd(m[i]) : !m[i].synced || needVis(m[i]); }).length; }
+  function pend() { var m = ENT(); return Object.keys(m).map(function (i) { return m[i]; }).filter(function (e) { return e.type === 'order' ? needOrd(e) : !e.synced || needVis(e); }); }
+  function wait() { return pend().length; }
+  /* ร้านที่ยังไม่ลงชีต รวมเป็นร้านละบรรทัด (ให้เวลาส่งปกติ 20 วินาทีก่อนเตือน) */
+  function stuck(age) {
+    var by = {}, out = [];
+    pend().forEach(function (e) {
+      if (Date.now() - e.updated < (age || 0)) return;
+      var k = e.shopId || e.shopName, o = by[k]; if (!o) { o = by[k] = { name: e.shopName || e.shopId || 'ไม่ทราบร้าน', ord: {}, baht: 0, visit: 0 }; out.push(o); }
+      if (e.type === 'order') { o.ord[e.oid || e.id] = 1; if (e.status !== 'cancelled') (e.lines || []).forEach(function (x) { o.baht += x.qty * x.price; }); } else o.visit++;
+    });
+    return out.map(function (o) { var n = Object.keys(o.ord).length, w = []; if (n) w.push('ออเดอร์ ' + n + ' ใบ ' + o.baht.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' บาท'); if (o.visit) w.push('เช็คอิน'); return { name: o.name, what: w.join(' + ') }; });
+  }
+  function bar() {
+    var a = who() ? stuck(20000) : [], el = document.getElementById('sdStuck'), h = document.querySelector('header');
+    if (!a.length) { if (el) el.remove(); return; }
+    if (!h) return;
+    if (!el) { el = document.createElement('button'); el.type = 'button'; el.id = 'sdStuck'; el.onclick = function () { SalesDesk.open(); }; }
+    if (h.nextElementSibling !== el) h.insertAdjacentElement('afterend', el);
+    var t = '<b>ยังไม่ลงชีต ' + a.length + ' ร้าน</b>' + a.slice(0, 5).map(function (x) { return '<span>' + esc(x.name) + ' · ' + esc(x.what) + '</span>'; }).join('') + (a.length > 5 ? '<span>และอีก ' + (a.length - 5) + ' ร้าน</span>' : '') + '<small>แตะเพื่อดูสาเหตุและส่งอีกครั้ง</small>';
+    if (el.__t !== t) { el.__t = t; el.innerHTML = t; }
+  }
+  /* เช็คเอาท์: บอกทันทีว่ากำลังตรวจตำแหน่ง กดซ้ำไม่ซ้อน และจับ GPS รอบเดียว (เดิมจับ 2 รอบ เงียบได้ถึง 24 วินาที) */
+  function checkoutFix() {
+    var g0 = window.refreshGPS, m0 = window.manualCheckOut, co = null;
+    if (typeof g0 !== 'function' || typeof m0 !== 'function') return;
+    window.refreshGPS = function () {
+      var c = co; if (!c) return g0.apply(this, arguments);
+      return c.p || (c.p = g0.apply(this, arguments));
+    };
+    window.manualCheckOut = async function (id) {
+      if (co) return;
+      var c = co = {}, lab = function (on) { document.querySelectorAll('.sd-pb.out span').forEach(function (x) { x.textContent = on ? 'กำลังตรวจตำแหน่ง' : 'เช็คเอาท์'; }); };
+      window._sdCo = 1; lab(true); try { showToast('กำลังตรวจตำแหน่งก่อนเช็คเอาท์ รอสักครู่', 'info'); } catch (e) { }
+      try { return await m0.apply(this, arguments); } finally { if (co === c) co = null; window._sdCo = 0; lab(false); }
+    };
+  }
+  window.addEventListener('load', checkoutFix);
   function badge() {
     var n = who() ? wait() : 0, t = n ? 'ยังไม่ลงชีต ' + n : 'ไม่เปิดบิล';
     document.querySelectorAll('.sd-pilot').forEach(function (b) { if (b.textContent !== t) b.textContent = t; b.classList.toggle('sd-wait', !!n); });
+    bar();
   }
   setInterval(badge, 3000);
   /* ยืนยันบัญชีในแอปได้เลย สำหรับคนที่เข้าด้วยล็อกอินที่ค้างจาก Hub หรือแอปอื่น */
@@ -269,11 +307,11 @@
   function paint() { badge(); if (BOX && BOX.isConnected) { BOX.innerHTML = html(); confirmBtn(); } }
   window.SalesDesk = {
     log: log, sync: sync, badge: badge, orders: withOwn, items: ownRows, waiting: waiting, visits: visitRows, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
-    open: function () { BOX = document.createElement('div'); BOX.innerHTML = html(); RattanaUI.drawer({ title: 'คีย์ในแอปนี้', message: 'Rattana Sales Desk', content: BOX, size: 'md' }); var o = BOX.closest('.rt-overlay'); if (o) o.style.zIndex = 2147483000; sync(); }
+    stuck: stuck, open: function () { if (wait()) setTimeout(sync, 300); BOX = document.createElement('div'); BOX.innerHTML = html(); RattanaUI.drawer({ title: 'คีย์ในแอปนี้', message: 'Rattana Sales Desk', content: BOX, size: 'md' }); var o = BOX.closest('.rt-overlay'); if (o) o.style.zIndex = 2147483000; sync(); }
   };
 })();
 </script>
-<style>.sd-pilot.sd-wait{background:#dc2626!important;color:#fff!important}.sd-pilot{display:inline-block;font-style:normal;font-size:10.5px;font-weight:800;line-height:1;padding:4px 7px;border-radius:999px;background:#fef3c7;color:#92400e;cursor:pointer;white-space:nowrap}</style>
+<style>#sdStuck{display:flex;flex-direction:column;gap:3px;box-sizing:border-box;width:calc(100% - 32px);margin:8px 16px 0;padding:10px 14px;border:1px solid #fca5a5;border-left:5px solid #dc2626;border-radius:12px;background:#fef2f2;color:#7f1d1d;font:inherit;font-size:14px;line-height:1.45;text-align:left;cursor:pointer}#sdStuck b{color:#b91c1c}#sdStuck small{font-size:12px;opacity:.85}.sd-pilot.sd-wait{background:#dc2626!important;color:#fff!important}.sd-pilot{display:inline-block;font-style:normal;font-size:10.5px;font-weight:800;line-height:1;padding:4px 7px;border-radius:999px;background:#fef3c7;color:#92400e;cursor:pointer;white-space:nowrap}</style>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -289,7 +327,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales Desk — v2.5</title>
+<title>Rattana Sales Desk — v2.6</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'">
@@ -9994,7 +10032,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.5</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.6</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -10005,7 +10043,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.5</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.6</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -19507,6 +19545,7 @@ function getMyGPS() {
       const pick = bestFresh || bestAny;
       done(pick, pick ? null : ((lastErr && (lastErr.message || lastErr)) || 'GPS หมดเวลา (สัญญาณอ่อน)'));
     }, MAX_WAIT);
+    if (window._sdCo) setTimeout(() => { const p = bestFresh || bestAny; if (p) done(p); }, 5000);
     try {
       watchId = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, timeout: MAX_WAIT, maximumAge: 0 });
     } catch (e) {
@@ -63277,7 +63316,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v2.5';window.RS_BASE='v8.787';window.RS_PILOT=true;
+window.RS_VER='v2.6';window.RS_BASE='v8.787';window.RS_PILOT=true;
 /* ===== Rattana Sales · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Rattana Sales App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -70822,6 +70861,7 @@ window._rsSdImgErr = function (im) {
    ⚠️ กติกา: ปล่อยเวอร์ชันไหน เพิ่มรายการ "บนสุด" ของ RS_WN ก่อน push (push.py เช็ค · ไม่มีข้อของเวอร์ชันใหม่ = ไม่ push)
    ภาษาคน: หน้าไหน + ทำอะไร · ห้ามชื่อฟังก์ชัน/คอลัมน์/ศัพท์เทคนิค · วันที่ YYYY-MM-DD */
 window.RS_WN = [
+  { v: '2.6', d: '2026-12-25', page: 'ขาย', txt: 'กดเช็คเอาท์แล้วบอกทันทีว่ากำลังตรวจตำแหน่ง และรอสั้นลง · ถ้ามีรายการยังไม่ลงชีต จะขึ้นชื่อร้านที่ค้างใต้หัวแอป' },
   { v: '2.5', d: '2026-12-25', page: 'ขาย', txt: 'เช็คอินและเช็คเอาท์ลงแท็บ Visits ในชีตเดียวกับออเดอร์' },
   { v: '2.4', d: '2026-12-25', page: 'ออเดอร์', txt: 'ถ้าออเดอร์ยังไม่ลงชีต ป้ายบนหัวแอปจะเตือน และกดยืนยันบัญชีได้เลย · รายการสินค้าในหน้าออเดอร์แสดงครบ' },
   { v: '2.3', d: '2026-12-25', page: 'ออเดอร์', txt: 'ออเดอร์ที่คีย์ในแอปนี้ลงแท็บ Order ในชีต Order ชั่วคราว' },
