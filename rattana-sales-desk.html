@@ -91,6 +91,18 @@
     return slim((a.r || []).slice(p, p + 100).concat(p ? [] : a.x || []).map(function (r, i) { return Object.assign({}, r, { orderId: oid, lineId: S(r.lineId) || oid + '-L' + (p + i + 1) }); }));
   }
   function needOrd(e) { return e.type === 'order' && e.ord !== e.updated && !!orderRows(e); }
+  /* แถวออเดอร์ที่คีย์ในแอปนี้ ให้หน้าจอเห็นครบทุกบรรทัดหลังโหลดใหม่ · รวมกับแถวที่อ่านมา ไม่ซ้ำเลขใบ */
+  function ownRows(id) {
+    var all = ROW(), out = [];
+    Object.keys(all).forEach(function (o) { if (id && o !== id) return; (all[o].r || []).concat(all[o].x || []).forEach(function (r) { out.push(Object.assign({}, r, { orderId: o })); }); });
+    return out;
+  }
+  function withOwn(rows) {
+    if (!Array.isArray(rows)) return rows;
+    var has = {}; rows.forEach(function (r) { has[S(r.orderId)] = 1; });
+    return ownRows().filter(function (r) { return !has[r.orderId]; }).concat(rows);
+  }
+  function waiting(id) { var m = ENT(); return Object.keys(m).some(function (i) { return (m[i].oid || i) === id && needOrd(m[i]); }); }
   function saveOrder(rows) {
     var by = {}, all = ROW(), n = 0;
     rows.forEach(function (r) { var o = S(r.orderId); if (o) (by[o] = by[o] || []).push(r); });
@@ -154,7 +166,7 @@
   function local(b) {
     var a = b.action, all;
     switch (a) {
-      case 'appendOrder': case 'appendOrderBatch': say('ออเดอร์'); return saveOrder((b.rows || []).concat(b.row ? [b.row] : []));
+      case 'appendOrder': case 'appendOrderBatch': say('ออเดอร์'); if (!RAW.getItem(K('tok')) && !CRED) setTimeout(function () { if (!RAW.getItem(K('tok')) && !(BOX && BOX.isConnected)) SalesDesk.open(); }, 2500); return saveOrder((b.rows || []).concat(b.row ? [b.row] : []));
       case 'appendVisit': if (!S(b.row && b.row['เวลาเช็คเอาท์'])) say('เช็คอิน'); return saveVisit(b.row || {});
       case 'verifyOrder': all = ROW()[S(b.orderId)]; var c = all ? all.r.length : 0; return { ok: true, actualCount: c, expectedCount: b.expectedCount, verified: c >= N(b.expectedCount), match: c >= N(b.expectedCount) };
       case 'orderIdFree': all = ROW(); return { ok: true, free: (b.ids || []).filter(function (i) { return !all[i]; }) };
@@ -196,12 +208,12 @@
   function sync() {
     if (busy || !who()) return busy;
     var tk = RAW.getItem(K('tok')), kE = K('ent'), kT = K('tok'), w = who();
-    if (!tk && !CRED) { ERR = 'ออกจากระบบแล้วเข้าใหม่ 1 ครั้ง เพื่อเริ่มเก็บขึ้นชีตกลาง ตอนนี้เก็บในเครื่องนี้'; paint(); return; }
+    if (!tk && !CRED) { ERR = 'ออเดอร์ยังอยู่ในเครื่องนี้ ยังไม่ลงชีต กดยืนยันบัญชี Google ด้านล่าง 1 ครั้ง'; paint(); return; }
     var srv = RAW.getItem('rsdk_srv') === '2', m = ENT(), no = 0, sent = {};
     var out = Object.keys(m).map(function (i) { return m[i]; }).filter(function (e) { var od = needOrd(e); return (!e.synced || (srv && od)) && (e.type !== 'order' || ++no <= 15); }).slice(0, 100);
     out.forEach(function (e) { sent[e.id] = e.updated; }); out = out.map(function (e) { return e.type === 'order' ? Object.assign({}, e, { rows: orderRows(e) || [] }) : e; });
     busy = F(SAVE_URL, { method: 'POST', body: JSON.stringify(Object.assign(CRED ? { credential: CRED } : { token: tk }, { entries: out })) }).then(function (r) { return r.json(); }).then(function (r) {
-      if (who() !== w) return; CRED = '';
+      if (who() !== w) return; if (r.ok || r.auth) CRED = '';
       if (!r.ok) { if (r.auth) RAW.removeItem(kT); throw new Error(r.error); }
       RAW.setItem(kT, r.token); ERR = r.orderError ? 'ออเดอร์ยังไม่ลงแท็บ Order: ' + S(r.orderError) : !r.orderTab ? 'ออเดอร์ยังไม่ลงแท็บ Order เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : '';
       if (r.orderTab) RAW.setItem('rsdk_srv', '2'); else RAW.removeItem('rsdk_srv'); TEAM = r.entries || [];
@@ -227,7 +239,7 @@
     var m = {}; TEAM.forEach(function (e) { m[e.id] = Object.assign({}, e, { synced: true }); }); var l = ENT(); Object.keys(l).forEach(function (i) { if (!m[i] || l[i].updated >= m[i].updated) m[i] = Object.assign({ by: '' }, m[i], l[i]); });
     var a = Object.keys(m).map(function (i) { return m[i]; }).sort(function (x, y) { return y.updated - x.updated; }).slice(0, 200), ms = MISC().slice(0, 50);
     var row = function (h, s) { return '<div class="rt-list-row" style="display:block"><div class="rt-cell-main">' + h + '</div><div class="rt-cell-sub">' + s + '</div></div>'; };
-    return '<p class="rt-caption">รายการที่นี่ไม่เข้าแอปขายเดิมและไม่ถูกนำไปเปิดบิล</p><p class="rt-caption">' + esc(ERR || (RAW.getItem(K('tok')) ? 'เก็บในชีตกลางของแอปนี้แล้ว' : 'กำลังตรวจ')) + '</p>'
+    return '<p class="rt-caption">รายการที่นี่ไม่เข้าแอปขายเดิมและไม่ถูกนำไปเปิดบิล</p><p class="rt-caption">' + esc(ERR || (RAW.getItem(K('tok')) ? 'เก็บในชีตกลางของแอปนี้แล้ว' : 'กำลังตรวจ')) + '</p>' + (!RAW.getItem(K('tok')) && !CRED ? '<div id="sdGsi" style="margin:8px 0 14px"></div>' : '')
       + (a.map(function (e) {
         var sum = (e.lines || []).reduce(function (s, x) { return s + x.qty * x.price; }, 0);
         return row((e.type === 'order' ? 'ออเดอร์ ' + esc(e.id) : 'เยี่ยมร้าน') + ' · ' + esc(e.shopName) + (e.type === 'order' ? ' · ' + sum.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' บาท' : ''),
@@ -235,14 +247,31 @@
       }).join('') || '<p class="rt-caption">ยังไม่มีออเดอร์หรือเช็คอิน</p>')
       + (ms.length ? '<h3 class="rt-h4">อื่นๆ (อยู่ในเครื่องนี้เท่านั้น)</h3>' + ms.map(function (x) { var d = new Date(x.t), p = function (n) { return ('0' + n).slice(-2); }; return row(esc(KEEP[x.a] || x.a), d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())); }).join('') : '');
   }
-  function paint() { if (BOX && BOX.isConnected) BOX.innerHTML = html(); }
+  function wait() { var m = ENT(); return Object.keys(m).filter(function (i) { return m[i].type === 'order' ? needOrd(m[i]) : !m[i].synced; }).length; }
+  function badge() {
+    var n = who() ? wait() : 0, t = n ? 'ยังไม่ลงชีต ' + n : 'ไม่เปิดบิล';
+    document.querySelectorAll('.sd-pilot').forEach(function (b) { if (b.textContent !== t) b.textContent = t; b.classList.toggle('sd-wait', !!n); });
+  }
+  setInterval(badge, 3000);
+  /* ยืนยันบัญชีในแอปได้เลย สำหรับคนที่เข้าด้วยล็อกอินที่ค้างจาก Hub หรือแอปอื่น */
+  function confirmBtn() {
+    var d = BOX && BOX.querySelector('#sdGsi'); if (!d || d.firstChild) return;
+    if (!window.google || !google.accounts || !google.accounts.id) { setTimeout(confirmBtn, 1000); return; }
+    google.accounts.id.initialize({ client_id: CONFIG.clientId, auto_select: false, login_hint: who(), callback: function (r) {
+      var em = ''; try { em = String(JSON.parse(atob(r.credential.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email || '').trim().toLowerCase(); } catch (e) { }
+      if (em !== who()) { ERR = 'บัญชีที่เลือกไม่ตรงกับบัญชีที่ใช้อยู่ในแอป เลือกบัญชีเดียวกัน'; paint(); return; }
+      ERR = 'กำลังส่งขึ้นชีต'; CRED = r.credential; paint(); sync();
+    } });
+    google.accounts.id.renderButton(d, { type: 'standard', theme: 'outline', size: 'large', text: 'continue_with', width: 280 });
+  }
+  function paint() { badge(); if (BOX && BOX.isConnected) { BOX.innerHTML = html(); confirmBtn(); } }
   window.SalesDesk = {
-    log: log, sync: sync, visits: visitRows, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
+    log: log, sync: sync, badge: badge, orders: withOwn, items: ownRows, waiting: waiting, visits: visitRows, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
     open: function () { BOX = document.createElement('div'); BOX.innerHTML = html(); RattanaUI.drawer({ title: 'คีย์ในแอปนี้', message: 'Rattana Sales Desk', content: BOX, size: 'md' }); var o = BOX.closest('.rt-overlay'); if (o) o.style.zIndex = 2147483000; sync(); }
   };
 })();
 </script>
-<style>.sd-pilot{display:inline-block;font-style:normal;font-size:10.5px;font-weight:800;line-height:1;padding:4px 7px;border-radius:999px;background:#fef3c7;color:#92400e;cursor:pointer;white-space:nowrap}</style>
+<style>.sd-pilot.sd-wait{background:#dc2626!important;color:#fff!important}.sd-pilot{display:inline-block;font-style:normal;font-size:10.5px;font-weight:800;line-height:1;padding:4px 7px;border-radius:999px;background:#fef3c7;color:#92400e;cursor:pointer;white-space:nowrap}</style>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -258,7 +287,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales Desk — v2.3</title>
+<title>Rattana Sales Desk — v2.4</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'">
@@ -9963,7 +9992,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.3</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.4</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -9974,7 +10003,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.3</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.4</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -11493,7 +11522,8 @@ function _ordersScopeTq() {
   }
   return `where ${dateCond}`;
 }
-function fetchOrdersScoped() {
+function fetchOrdersScoped() { return _fetchOrdersBase().then(function (d) { return SalesDesk.orders(d); }, function (e) { var own = SalesDesk.orders([]); if (own.length && !((SHEET_DATA && SHEET_DATA.orders) || []).length) return own; throw e; }); }
+function _fetchOrdersBase() {
   if (_ordSbOn()) return _fetchOrdersSb().catch(function (e) {
     console.warn('[ordSB] อ่าน Supabase ไม่ได้ → กลับไปอ่านชีท:', e && e.message);
     window._ordSrc = 'sheet(fallback)';
@@ -53651,7 +53681,7 @@ function buildOrdersList(scope) {
         id: o.id, billId: String(o.billId||o.id||'').trim(), date: o.date, time: o.time,   // v8.197
         shopName: o.shopName, shopId: o.shopId,
         salesman: SALESMAN.name, salesmanEmail: myEmail, warehouse: SALESMAN.warehouseId,
-        items: o.items || [], total: o.total,
+        items: SalesDesk.items(o.id).length ? SalesDesk.items(o.id) : (o.items || []), total: o.total,
         synced: !!o.synced, source: 'local',
         isPushing: !!o.isPushing, pushStartedAt: o.pushStartedAt || null,  // v6.5.127
         _local: o, visit: o.visit, isReorder: o.isReorder,
@@ -55014,11 +55044,11 @@ function renderOrdersList() {
       : '';
     // v6.5.127: sync badge — show 'กำลังส่ง' while in-flight, real status when done
     const syncBadge = fromSheet
-      ? '<span class="badge badge-info" style="font-size:10px">✓ ลงชีทแล้ว</span>'
+      ? (SalesDesk.waiting(o.id) ? '<span class="badge" style="font-size:10px;background:#dc2626;color:#fff">ยังไม่ลงชีต</span>' : '<span class="badge badge-info" style="font-size:10px">✓ ลงชีทแล้ว</span>')
       : (isPushing
           ? '<span class="badge" style="font-size:10px;background:#3b82f6;color:#fff">⏳ กำลังส่ง...</span>'
           : (synced
-              ? '<span class="badge badge-info" style="font-size:10px">✓ ส่งแล้ว</span>'
+              ? (SalesDesk.waiting(o.id) ? '<span class="badge" style="font-size:10px;background:#dc2626;color:#fff">ยังไม่ลงชีต</span>' : '<span class="badge badge-info" style="font-size:10px">✓ ส่งแล้ว</span>')
               : '<span class="badge" style="font-size:10px;background:#e74c3c;color:#fff">⚠ ยังไม่ลงชีท</span>'));
     // v6.5.127/120: approval badge — accepts both legacy + new status values
     const apprStatuses = (o.items || []).map(it => String(it['สถานะอนุมัติ']||'').trim());
@@ -55203,7 +55233,7 @@ function renderOrdersList() {
       html += `
         <div style="display:flex;align-items:center;gap:6px;margin:6px 0 8px;font-size:12px;font-weight:700;color:var(--info)">
           <span style="font-size:14px">✓</span>
-          <span>ส่งระบบแล้ว (${synced.length})</span>
+          <span>คีย์แล้ว (${synced.length})</span>
         </div>
         ${synced.map(renderRow).join('')}
       `;
@@ -63245,7 +63275,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v2.3';window.RS_BASE='v8.787';window.RS_PILOT=true;
+window.RS_VER='v2.4';window.RS_BASE='v8.787';window.RS_PILOT=true;
 /* ===== Rattana Sales · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Rattana Sales App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -64873,7 +64903,7 @@ window.RS_VER='v2.3';window.RS_BASE='v8.787';window.RS_PILOT=true;
     function sub() {
       var s = hd.querySelector('.rs-sub'); if (!s) return;
       var w = ''; try { w = (typeof currentUser !== 'undefined' && currentUser && currentUser.warehouse) || ''; } catch (e) {}
-      s.innerHTML = (window.RS_PILOT ? '<i class="sd-pilot" role="button" onclick="event.stopPropagation();SalesDesk.open()">ไม่เปิดบิล</i> ' : '') + (window.RS_VER || '') + (w ? ' · ' + w : '');   // สั้นพอบรรทัดเดียวบนจอ 375
+      s.innerHTML = (window.RS_PILOT ? '<i class="sd-pilot" role="button" onclick="event.stopPropagation();SalesDesk.open()">ไม่เปิดบิล</i> ' : '') + (window.RS_VER || '') + (w ? ' · ' + w : ''); try { SalesDesk.badge(); } catch (e) {}   // สั้นพอบรรทัดเดียวบนจอ 375
     }
     sub(); var n = 0, t = setInterval(function () { sub(); if (++n > 30) clearInterval(t); }, 1000);
     /* หน้าเข้าสู่ระบบ: ไอคอนแอปเหนือชื่อ + ป้ายแอปทดสอบ */
@@ -70790,6 +70820,7 @@ window._rsSdImgErr = function (im) {
    ⚠️ กติกา: ปล่อยเวอร์ชันไหน เพิ่มรายการ "บนสุด" ของ RS_WN ก่อน push (push.py เช็ค · ไม่มีข้อของเวอร์ชันใหม่ = ไม่ push)
    ภาษาคน: หน้าไหน + ทำอะไร · ห้ามชื่อฟังก์ชัน/คอลัมน์/ศัพท์เทคนิค · วันที่ YYYY-MM-DD */
 window.RS_WN = [
+  { v: '2.4', d: '2026-12-25', page: 'ออเดอร์', txt: 'ถ้าออเดอร์ยังไม่ลงชีต ป้ายบนหัวแอปจะเตือน และกดยืนยันบัญชีได้เลย · รายการสินค้าในหน้าออเดอร์แสดงครบ' },
   { v: '2.3', d: '2026-12-25', page: 'ออเดอร์', txt: 'ออเดอร์ที่คีย์ในแอปนี้ลงแท็บ Order ในชีต Order ชั่วคราว' },
   { v: '2.2', d: '2026-12-25', page: 'ร้านค้า + ทีม', txt: 'เช็คอินแสดงเฉพาะที่กดในแอปนี้ ไม่ดึงเช็คอินจากแอปขายเดิมแล้ว' },
   { v: '2.1', d: '2026-12-25', page: 'ร้านค้า', txt: 'เอาการสุ่มถ่ายตะกร้าและสุ่มถ่ายป้ายราคาออกแล้ว เช็คอิน คีย์ออเดอร์ และเช็คเอาท์ได้เลย' },
