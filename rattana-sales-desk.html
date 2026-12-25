@@ -201,7 +201,7 @@
     kpiExplain: 'ชี้แจงเป้า', kpiConfirm: 'ตอบทีม', kpiAckOrder: 'รับทราบคำสั่ง', kpiProductSave: 'สำรวจสินค้า', ackUnpaid: 'รับทราบบิลค้าง', truckAck: 'รับทราบเป้ารถ', savePlan: 'แผนเก็บเงิน' };
   ['query', 'gviz', 'ordersToday', 'sbOrders', 'sbToday', 'sbOrdLines', 'sbBillTrack', 'unpaidList', 'truckTarget', 'teamDsSnap', 'promoMonthUsed', 'promoBuyers', 'promoGiftQuota', 'lensAgg', 'quotaDsUsage', 'quotaCheck', 'debtRows',
     'kpiPicMine', 'kpiPicList', 'kpiCatRules', 'boRows', 'cnDsRows', 'assignMine', 'cfgPack', 'tabPack', 'ping', 'quotaLeft', 'availMonths', 'custBills', 'custHistory', 'custHistoryBatch', 'custMonthly', 'custShop', 'regCheck', 'std'].forEach(function (a) { READ[a] = 1; });
-  var QUIET = { sbDraftSync: 1, sbDeleteDraft: 1, reportStuck: 1, savePushToken: 1, attachVisitPhoto: 1, attachCheckinSelfie: 1, attachRandomPhoto: 1, attachCNPhoto: 1 };
+  var QUIET = { sbDeleteDraft: 1, reportStuck: 1, savePushToken: 1, attachVisitPhoto: 1, attachCheckinSelfie: 1, attachRandomPhoto: 1, attachCNPhoto: 1 };
   var log = []; var F = window.fetch.bind(window);
   function local(b) {
     var a = b.action, all;
@@ -211,6 +211,7 @@
       case 'verifyOrder': all = ROW()[S(b.orderId)]; var c = all ? all.r.length : 0; return { ok: true, actualCount: c, expectedCount: b.expectedCount, verified: c >= N(b.expectedCount), match: c >= N(b.expectedCount) };
       case 'orderIdFree': all = ROW(); return { ok: true, free: (b.ids || []).filter(function (i) { return !all[i]; }) };
       case 'queueProbe': return { ok: true, known: false };
+      case 'sbDraftSync': return 'billId' in b ? { ok: true } : sendDraft(b);   // billId = กำลังส่งเป็นออเดอร์อยู่แล้ว ไม่ต้องสำรองซ้ำ
       case 'sbListDrafts': return { ok: true, drafts: [] };
       case 'listStuck': return { ok: true, items: [] };
       case 'updateOrderCancel': var r = cancelOrder(b); if (r) return r; break;
@@ -238,10 +239,35 @@
     }
     return new Promise(function (ok) {
       var o; try { o = local(b); } catch (e) { o = { ok: false, error: S(e && e.message) }; }
-      log.push({ local: b.action, ok: o.ok }); if (log.length > 500) log.shift();
-      setTimeout(function () { ok(new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } })); }, 30);
+      Promise.resolve(o).then(function (o) {
+        log.push({ local: b.action, ok: o.ok }); if (log.length > 500) log.shift();
+        setTimeout(function () { ok(new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } })); }, 30);
+      });
     });
   };
+
+  /* ตะกร้าที่คีย์ค้าง → Supabase ผ่านสคริปต์ของแอปนี้ · ส่งทีละครั้ง เอาเฉพาะตัวล่าสุด · ตอบ ok เมื่อขึ้นจริงเท่านั้น */
+  var CLOUD = '', offAt = 0, dq = Promise.resolve(), dn = {};
+  function sendDraft(b) {
+    var id = S(b.orderId), no = dn[id] = (dn[id] || 0) + 1, w = who();
+    var p = dq.then(function () {
+      if (!w || who() !== w || dn[id] !== no || (CLOUD === 'off' && Date.now() - offAt < 6e5)) return { ok: false };
+      var c = new AbortController(), t = setTimeout(function () { c.abort(); }, 25000);
+      return F(SAVE_URL, { method: 'POST', signal: c.signal, body: JSON.stringify({ email: w, entries: [], draft: { orderId: id, rows: b.rows || [] } }) }).then(function (r) { return r.json(); })
+        .then(function (r) { setCloud(r); return { ok: !!r.draftSaved }; }).catch(function () { return { ok: false }; }).then(function (r) { clearTimeout(t); return r; });
+    });
+    dq = p; return p;
+  }
+  function setCloud(r) { if (!r || !r.ok) return; CLOUD = r.cloud || 'off'; if (CLOUD === 'off') offAt = Date.now(); }
+  function cartState(n, tot, m, going) {
+    var ok = m && m.n === n && Math.abs((m.total || 0) - tot) < 0.5, d = null;
+    if (ok && CLOUD !== 'off') return { cls: 'ok', txt: 'สำรองขึ้นคลาวด์แล้ว ' + n + ' รายการ · ' + m.at };
+    try { d = JSON.parse(LS.getItem('rsa_cart_draft')); } catch (e) { }
+    if (BK.bad) return { cls: 'bad', txt: 'พื้นที่ในเครื่องเต็ม อย่าเพิ่งปิดแอป' };
+    if (!d || (d.cart || []).length !== n) return { cls: 'wait', txt: 'กำลังเก็บ ' + n + ' รายการในเครื่อง' };
+    if (!CLOUD || CLOUD === 'off') return { cls: 'ok', txt: 'เก็บในเครื่องแล้ว ' + n + ' รายการ' };
+    return { cls: 'wait', txt: 'เก็บในเครื่องแล้ว ' + n + ' รายการ · ' + (going ? 'กำลังขึ้นคลาวด์' : 'ยังไม่ขึ้นคลาวด์') };
+  }
 
   /* ---------- 4 ส่งขึ้นชีตของแอปนี้ ---------- */
   var CRED = '', busy = null, ERR = '', TEAM = [];
@@ -254,7 +280,7 @@
     var ctl = new AbortController(), tm = setTimeout(function () { ctl.abort(); }, 60000);
     out.forEach(function (e) { sent[e.id] = e.updated; }); out = out.map(function (e) { return e.type === 'order' ? Object.assign({}, e, { rows: orderRows(e) || [] }) : Object.assign({}, e, { row: visitRow(e) || undefined }); });
     busy = F(SAVE_URL, { method: 'POST', signal: ctl.signal, body: JSON.stringify(Object.assign(CRED ? { credential: CRED } : tk ? { token: tk } : { email: w }, { entries: out })) }).then(function (r) { return r.json(); }).then(function (r) {
-      if (who() !== w) return; var had = CRED || tk; if (r.ok || r.auth) CRED = '';
+      setCloud(r); if (who() !== w) return; var had = CRED || tk; if (r.ok || r.auth) CRED = '';
       if (!r.ok) { if (r.auth) { BK.del(kT); if (had) setTimeout(sync, 1000); else throw new Error('สคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า หรือบัญชีนี้ไม่มีชื่อเป็นพนักงาน Active'); } throw new Error(r.error); }
       if (r.token) BK.set(kT, r.token); ERR = [r.orderError ? 'ออเดอร์ยังไม่ลงแท็บ Order: ' + S(r.orderError) : !r.orderTab ? 'ออเดอร์ยังไม่ลงแท็บ Order เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : '', r.visitError ? 'เช็คอินยังไม่ลงแท็บ Visits: ' + S(r.visitError) : !r.visitTab && Object.values(ENT()).some(needVis) ? 'เช็คอินยังไม่ลงแท็บ Visits เพราะสคริปต์เก็บข้อมูลยังเป็นรุ่นเก่า' : ''].filter(Boolean).join(' · ');
       if (r.orderTab) BK.set('rsdk_srv', r.visitTab ? '3' : '2'); else BK.del('rsdk_srv'); if (!r.open) TEAM = r.entries || [];
@@ -281,7 +307,7 @@
     var m = {}; TEAM.forEach(function (e) { m[e.id] = Object.assign({}, e, { synced: true }); }); var l = ENT(); Object.keys(l).forEach(function (i) { if (!m[i] || l[i].updated >= m[i].updated) m[i] = Object.assign({ by: '' }, m[i], l[i]); });
     var a = Object.keys(m).map(function (i) { return m[i]; }).sort(function (x, y) { return y.updated - x.updated; }).slice(0, 200), ms = MISC().slice(0, 50);
     var row = function (h, s) { return '<div class="rt-list-row" style="display:block"><div class="rt-cell-main">' + h + '</div><div class="rt-cell-sub">' + s + '</div></div>'; };
-    return '<p class="rt-caption">รายการที่นี่ไม่เข้าแอปขายเดิมและไม่ถูกนำไปเปิดบิล</p><p class="rt-caption">' + esc(ERR || (wait() ? 'กำลังส่งขึ้นชีต' : 'ลงชีตครบแล้ว')) + '</p>'
+    return '<p class="rt-caption">รายการที่นี่ไม่เข้าแอปขายเดิมและไม่ถูกนำไปเปิดบิล</p><p class="rt-caption">' + esc(ERR || (wait() ? 'กำลังส่งขึ้นชีต' : 'ลงชีตครบแล้ว')) + '</p>' + (CLOUD === 'ok' ? '<p class="rt-caption">สำรองลง Supabase แล้ว</p>' : CLOUD === 'error' ? '<p class="rt-caption">Supabase ยังไม่ตอบ ชีตบันทึกปกติ ระบบจะส่งตามให้เอง</p>' : '')
       + (function (w) { return w.length ? '<h3 class="rt-h4">ยังไม่ลงชีต ' + w.length + ' ร้าน</h3>' + w.map(function (x) { return row(esc(x.name), esc(x.what)); }).join('') + '<h3 class="rt-h4">รายการทั้งหมด</h3>' : ''; })(stuck())
       + (a.map(function (e) {
         var sum = (e.lines || []).reduce(function (s, x) { return s + x.qty * x.price; }, 0);
@@ -344,7 +370,7 @@
   setInterval(badge, 3000);
   function paint() { badge(); if (BOX && BOX.isConnected) { BOX.innerHTML = html(); } }
   window.SalesDesk = {
-    log: log, sync: sync, badge: badge, orders: withOwn, items: ownRows, waiting: waiting, visits: visitRows, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
+    log: log, sync: sync, cartState: cartState, badge: badge, orders: withOwn, items: ownRows, waiting: waiting, visits: visitRows, cred: function (c) { CRED = c || ''; var n = 0, t = setInterval(function () { if (who()) { clearInterval(t); sync(); } else if (++n > 60) clearInterval(t); }, 1000); },
     stuck: stuck, open: function () { if (wait()) setTimeout(sync, 300); BOX = document.createElement('div'); BOX.innerHTML = html(); RattanaUI.drawer({ title: 'คีย์ในแอปนี้', message: 'Rattana Sales Desk', content: BOX, size: 'md' }); var o = BOX.closest('.rt-overlay'); if (o) o.style.zIndex = 2147483000; sync(); }
   };
 })();
@@ -365,7 +391,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Rattana Sales Desk — v2.8</title>
+<title>Rattana Sales Desk — v2.9</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'">
@@ -10070,7 +10096,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.8</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v2.9</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -10081,7 +10107,7 @@ body.dark .rs-wn-it p,body.dark .rs-wn-h b,body.dark .rs-wnl-i p{color:#f1f5f9}
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">RATTANA <span>SALES</span></div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.8</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v2.9</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -19114,7 +19140,7 @@ function _sbPingCap() {
       .catch(function () {});
   } catch (e) {}
 }
-function _sbEnabled() { return SB_LIVE && window._sbBackendOk === true; }
+function _sbEnabled() { return SB_LIVE; }
 // v8.422 (Surat 21/7): เลขออเดอร์ห้ามซ้ำ — เช็คก่อนใช้ทุกครั้ง
 //   เดิม 'ORD' + 7 หลักท้ายของ Date.now() → เลขวนซ้ำทุก 2 ชม. 46 นาที 40 วิ และไม่เคยเช็คว่าซ้ำไหม
 //   เคสจริง 2026-07-20 ORD4407569: ร้านเจ๊เลี้ยง (ลงชีท 13 แถว) กับ ร้านเจน (ค้าง 41 บรรทัด) ได้เลขเดียวกัน
@@ -19302,6 +19328,7 @@ function _cartSyncState() {
     const nNow = (cart || []).length, tNow = _cartTotalNow();
     const m = window._sbSyncMark;
     const okAll = m && m.n === nNow && Math.abs((m.total || 0) - tNow) < 0.5;
+    return SalesDesk.cartState(nNow, tNow, m, !!(window._sbSyncing || _sbDraftTimer));
     if (okAll) return { cls: 'ok', txt: 'สำรองแล้วครบ ' + nNow + ' รายการ · ' + m.at };
     if (window._sbSyncing || _sbDraftTimer) {
       const done = m ? m.n : 0;
@@ -19344,14 +19371,14 @@ function _sbDraftSendNow() {
     const payload = { action: 'sbDraftSync', orderId: oid, rows: rows };
     try { localStorage.setItem('rsa_sb_pending', JSON.stringify(payload)); } catch (e) {}   // coalesce — เก็บตัวล่าสุดตัวเดียว
     /* v8.558: จำ "ที่กำลังส่งอยู่" ไว้ก่อน — แถบตะกร้าจะได้ขึ้นส้ม (กำลังสำรอง) ไม่ใช่แดงทั้งที่กำลังส่ง */
-    window._sbSyncing = { n: rows.length, total: _cartTotalNow() };
+    const _sentTotal = _cartTotalNow(); window._sbSyncing = { n: rows.length, total: _sentTotal };
     postToAppsScript(payload).then(function (res) {
       window._sbSyncing = null;
       if (res && res.ok) {
         try { localStorage.removeItem('rsa_sb_pending'); } catch (e) {}
         /* v8.558: บันทึก "สำรองขึ้นคลาวด์สำเร็จแล้วเท่าไร" — ตัวเดียวที่ใช้ตัดสินว่าตะกร้าปลอดภัยหรือยัง
            เก็บติดไปกับ rsa_cart_draft (ไม่สร้างคีย์ใหม่) · ใช้ทั้งแถบสถานะ + ตอนเตือนว่ากู้แล้วอาจไม่ครบ */
-        window._sbSyncMark = { oid: oid, n: rows.length, total: _cartTotalNow(), at: _hhmmNow() };
+        window._sbSyncMark = { oid: oid, n: rows.length, total: _sentTotal, at: _hhmmNow() };
         /* ⚠️ ห้ามเรียก _saveCartDraft() ตรงนี้เด็ดขาด — ท้ายตัวนั้นมี _sbQueueDraftSync()
            = ซิงค์สำเร็จ → เซฟ → ตั้งซิงค์ใหม่ → สำเร็จ → ... วนไม่จบ (จับได้ตอนรีวิวก่อน deploy)
            เขียนเฉพาะช่อง syncMark ทับลงก้อนเดิมพอ ไม่แตะ flow อื่น */
@@ -63354,7 +63381,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v2.8';window.RS_BASE='v8.787';window.RS_PILOT=true;
+window.RS_VER='v2.9';window.RS_BASE='v8.787';window.RS_PILOT=true;
 /* ===== Rattana Sales · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Rattana Sales App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -70899,6 +70926,7 @@ window._rsSdImgErr = function (im) {
    ⚠️ กติกา: ปล่อยเวอร์ชันไหน เพิ่มรายการ "บนสุด" ของ RS_WN ก่อน push (push.py เช็ค · ไม่มีข้อของเวอร์ชันใหม่ = ไม่ push)
    ภาษาคน: หน้าไหน + ทำอะไร · ห้ามชื่อฟังก์ชัน/คอลัมน์/ศัพท์เทคนิค · วันที่ YYYY-MM-DD */
 window.RS_WN = [
+  { v: '2.9', d: '2026-12-25', page: 'ขาย', txt: 'สำรองออเดอร์ เช็คอิน และตะกร้าขึ้นคลาวด์ · ป้ายใต้ยอดตะกร้าบอกตามจริงว่าเก็บในเครื่องหรือขึ้นคลาวด์แล้ว' },
   { v: '2.8', d: '2026-12-25', page: 'ออเดอร์', txt: 'แก้ออเดอร์ไม่ลงชีตเมื่อพื้นที่ในมือถือเต็ม · ไม่ขึ้นข้อความบังหัวแอปหลังเช็คอินหรือส่งออเดอร์แล้ว' },
   { v: '2.7', d: '2026-12-25', page: 'ออเดอร์', txt: 'ส่งขึ้นชีตได้เลย ไม่ต้องยืนยัน Google · แถบแดงบอกเลขบิล สาเหตุ และมีปุ่มส่งซ้ำ' },
   { v: '2.6', d: '2026-12-25', page: 'ขาย', txt: 'กดเช็คเอาท์แล้วบอกทันทีว่ากำลังตรวจตำแหน่ง และรอสั้นลง · ถ้ามีรายการยังไม่ลงชีต จะขึ้นชื่อร้านที่ค้างใต้หัวแอป' },
