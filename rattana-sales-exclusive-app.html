@@ -2,7 +2,7 @@
 <html lang="th">
 <head>
 <meta charset="UTF-8">
-<title>Sales-Exclusive-App — v1.2</title>
+<title>Sales-Exclusive-App — v1.4</title>
 <script>/* เปิดจากไลน์ = เด้งไปเบราว์เซอร์นอก (Google ไม่ให้ล็อกอินในไลน์) */(function(){try{if(/\bLine\//i.test(navigator.userAgent)&&!/[?&]openExternalBrowser=1/.test(location.search)){location.replace(location.pathname+location.search+(location.search?'&':'?')+'openExternalBrowser=1'+location.hash);}}catch(e){}})();</script>
 <script id="sxa-nsls">
 /* ที่เก็บในเครื่องของ Sales-Exclusive-App แยกจากแอปขายเดิมทุกคีย์ (ขึ้นต้น "sxa:" · IndexedDB "sxa_")
@@ -136,10 +136,61 @@
     return r;
   }
 
+  /* ── บัตรผ่าน: ยืนยันบัญชี Google 1 ครั้ง → หลังบ้านออกบัตร แนบไปทุกคำสั่ง (v1.3) ── */
+  var PK = 'sxa_pass', passOn = false, soft = 0;
+  function passGet() { try { var j = JSON.parse(localStorage.getItem(PK) || 'null'); return j && j.t && j.e ? j : null; } catch (e) { return null; } }
+  function passSet(t) { try { if (t) localStorage.setItem(PK, JSON.stringify({ e: String(t).split('|')[0], t: t })); else localStorage.removeItem(PK); } catch (e) { } }
+  function passFor(email) { var p = passGet(); return p && p.e === String(email || '').trim().toLowerCase() && Number(p.t.split('|')[2]) > Date.now() ? p.t : ''; }
+  function mailOf(jwt) { try { return String(JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email || '').trim().toLowerCase(); } catch (e) { return ''; } }
+  function login(jwt, email) {   // บัตร Google → บัตรผ่าน · หลังบ้านรุ่นเก่าไม่รู้จักคำสั่งนี้ = คืน false
+    return F0(EXEC, { method: 'POST', body: JSON.stringify({ action: 'login', idToken: jwt, email: email || mailOf(jwt) }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok && j.sxPass) { passSet(j.sxPass); askOff(); return true; }
+      if (j && /unknown action/.test(j.error || '')) return false;
+      throw new Error((j && j.error) || 'ยืนยันบัญชีไม่สำเร็จ');
+    });
+  }
+  function askOff() { var d = document.getElementById('sxaVerify'); if (d) d.remove(); }
+  function ask(must) {   // must = หลังบ้านไม่รับคำสั่งแล้ว ต้องยืนยันก่อน · ไม่ must = เตือน กดไว้ก่อนได้
+    var d = document.getElementById('sxaVerify');
+    if (d) { if (must && !d.classList.contains('must')) d.remove(); else return; }
+    if (!me() || !document.body) return;
+    d = document.createElement('div'); d.id = 'sxaVerify'; d.className = must ? 'must' : ''; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'ยืนยันบัญชี Google');
+    d.innerHTML = '<div class="sxa-v"><b>ยืนยันบัญชี Google</b><p></p><div class="sxa-g"></div><i role="alert"></i>' + (must ? '' : '<button type="button">ไว้ก่อน</button>') + '</div>';
+    d.querySelector('p').textContent = 'เลือกบัญชี ' + me() + (must ? ' เพื่อใช้แอปต่อ งานที่คีย์ไว้ยังอยู่ครบ' : ' ทำครั้งเดียว ใช้ได้นาน 30 วัน');
+    if (!must) d.querySelector('button').onclick = function () { soft = Date.now(); askOff(); };
+    document.body.appendChild(d);
+    var say = function (t) { d.querySelector('i').textContent = t || ''; }, n = 0;
+    (function draw() {
+      if (!d.isConnected) return;
+      if (!(window.google && google.accounts && google.accounts.id)) { if (++n === 20) say('โหลดปุ่ม Google ไม่ได้ เช็คอินเทอร์เน็ตแล้วเปิดแอปใหม่'); setTimeout(draw, 500); return; }
+      say('');
+      google.accounts.id.initialize({ client_id: CONFIG.clientId, login_hint: me(), auto_select: false, callback: function (r) {
+        var m = mailOf(r && r.credential);
+        if (m !== me()) return say('บัญชีที่เลือกคือ ' + (m || 'ไม่ทราบ') + ' ต้องเลือก ' + me());
+        say('กำลังยืนยัน');
+        login(r.credential, m).then(function (ok) { if (!ok) return askOff(); window._sxaSwLoad(); try { writeQueue.flush({ force: true }).catch(function () { }); } catch (e) { } }).catch(function (e) { say(e.message || 'ยืนยันไม่สำเร็จ ลองอีกครั้ง'); });
+      } });
+      google.accounts.id.renderButton(d.querySelector('.sxa-g'), { type: 'standard', theme: 'outline', size: 'large', text: 'continue_with', width: 280 });
+    })();
+  }
+  function askSoft() {
+    var a = document.getElementById('appScreen');
+    if (passOn && me() && !passFor(me()) && a && a.style.display !== 'none' && Date.now() - soft > 4 * 3600000) ask(false);
+  }
+  window.SXA.login = login; window.SXA.passClear = function () { passSet(''); };
+  function guard(r, b) {   // หลังบ้านขอให้ยืนยันบัญชี = ถือว่าส่งไม่สำเร็จ งานเข้าคิวรอส่งซ้ำ ไม่หาย
+    return r.clone().text().then(function (t) {
+      if (t.length < 3000 && t.indexOf('"needPass":true') >= 0) { if (b.sxPass && passFor(b.email) === b.sxPass) passSet(''); return true; }
+      if (b.action === 'switches') { try { var j = JSON.parse(t); if (j.ok === true) { passOn = j.passOn === true; if (j.sxPass && passFor(b.email) === b.sxPass) passSet(j.sxPass); setTimeout(askSoft, 6000); } } catch (e) { } }
+      return false;
+    }, function () { return false; }).then(function (need) { if (need) { ask(true); var e = new Error('ต้องยืนยันบัญชี Google ก่อน'); e.kind = 'needPass'; throw e; } return r; });
+  }
+
   /* ── POST ไปหลังบ้าน ── */
   function send(b, init) {
+    var ps = passFor(b.email); if (ps) b = Object.assign({}, b, { sxPass: ps });
     var body = JSON.stringify(b);
-    return withSignal(F0(EXEC, Object.assign({}, init || {}, { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } })).then(sniff), init && init.signal);
+    return withSignal(F0(EXEC, Object.assign({}, init || {}, { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } })).then(sniff).then(function (r) { return guard(r, b); }), init && init.signal);
   }
   function post(body, ms) {
     var ac = typeof AbortController === 'function' ? new AbortController() : null, t = 0;
@@ -247,7 +298,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sales-Exclusive-App">
-<meta name="theme-color" content="#2a0e31">
+<meta name="theme-color" content="#04304f">
 <!-- v6.5.102: home-screen icon + PWA manifest -->
 <link rel="icon" type="image/png" href="rattana-sales-exclusive-32.png">
 <link rel="apple-touch-icon" href="rattana-sales-exclusive-180.png">
@@ -10112,6 +10163,98 @@ body:not(.dark) [style*=";color:#C2790C"],body:not(.dark) [style^="color:#C2790C
 /* จอคอม: เมนูซ้ายโผล่ (ชื่อตัวอย่าง) ตั้งแต่ยังไม่ล็อกอิน → ซ่อนจนกว่าจะเข้าแอปแล้ว */
 body:has(#appScreen[style*="display:none"]) #rsSide,body:has(#appScreen[style*="display: none"]) #rsSide{display:none!important}
 </style>
+<style id="sxa-color-css">
+#sxaColor{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);z-index:1250;max-width:440px;margin:0 auto;padding:16px;border-radius:24px;background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow-3)}
+#sxaColor .sc-h{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:18px;font-weight:800}
+#sxaColor .sc-h button{min-height:44px;padding:0 20px;border:0;border-radius:999px;background:var(--gold);color:var(--on-gold);font:inherit;font-size:15px;font-weight:800;cursor:pointer}
+#sxaColor p{margin:2px 0 12px;font-size:13px;color:var(--text-muted)}
+#sxaColor .sc-l{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#sxaColor .sc-l button{min-width:0;padding:8px 2px;border:2px solid transparent;border-radius:16px;background:transparent;color:inherit;font:inherit;font-size:12px;font-weight:700;line-height:1.3;cursor:pointer}
+#sxaColor .sc-l button[aria-checked="true"]{border-color:var(--gold);background:var(--gold-soft)}
+#sxaColor .sc-l i{display:block;width:44px;height:44px;margin:0 auto 6px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.25)}
+</style>
+<script id="sxa-color">
+/* สีของแอป: เลือกได้ต่อเครื่อง (เมนู > ตั้งค่า > สีของแอป)
+   แปลงเฉพาะสีประจำแอป (ม่วง + โรสโกลด์) ทั้งในสไตล์และที่เขียนติดชิ้นงาน · สีสถานะ เขียว แดง ส้ม ฟ้า ไม่แตะ
+   คงความสว่างเดิมของทุกสี ตัวหนังสือจึงอ่านชัดเท่าเดิม · เครื่องที่ยังไม่เลือก = ฟ้า (DEF) · ม่วง = สีที่เขียนไว้ในโค้ด ไม่แปลงอะไรเลย */
+(function () {
+  var KEY = 'sxa_color', DEF = 'sky', AT = ['style', 'fill', 'stroke', 'stop-color'];
+  // สีหลัก: hue, ความสด× · สีรอง: hue, ความสด×, ยกกำลังความสว่าง (น้อยกว่า 1 = สว่างขึ้น) · (ตัวที่ 6) ยกสีเข้มให้เห็นเฉดชัดขึ้น · สีตัวอย่าง 2 สี
+  var T = {
+    sky: { n: 'ฟ้า', c: [205, 1.6, 199, 1.2, .75, .5], s: ['#04304f', '#5cc4f2'] },
+    plum: { n: 'ม่วง', s: ['#2a0e31', '#eb9a86'] },
+    navy: { n: 'กรมท่า', c: [218, 1.05, 43, .95, 1], s: ['#0d1a30', '#d7a72e'] },
+    blue: { n: 'น้ำเงิน', c: [222, 1.7, 208, 1.2, .9, .5], s: ['#062a78', '#72b4ee'] },
+    sea: { n: 'ฟ้าทะเล', c: [190, 1.5, 184, .9, .8, .5], s: ['#04343c', '#5fcdd4'] },
+    green: { n: 'เขียว', c: [160, 1, 43, .95, 1], s: ['#081e17', '#d7a72e'] },
+    crimson: { n: 'เลือดหมู', c: [348, 1.15, 36, .75, .8], s: ['#340b14', '#dab783'] },
+    black: { n: 'ดำ', c: [30, .10, 43, .95, 1], s: ['#1b1a18', '#d7a72e'] }
+  };
+  var cur = 'plum', fwd = {}, rev = {}, keep = new WeakMap();   // keep = สไตล์ต้นฉบับ ไว้คืนสีเดิมให้ครบทุกตัวอักษร
+  function lum(c) { return [.2126, .7152, .0722].reduce(function (t, w, i) { var v = c[i]; return t + w * (v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4)); }, 0); }
+  function rgb(h, s, l) { var a = s * Math.min(l, 1 - l); return [0, 8, 4].map(function (n) { var k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }); }
+  function solve(h, s, L) { var a = 0, b = 1, m; for (var i = 0; i < 24; i++) { m = (a + b) / 2; if (lum(rgb(h, s, m)) < L) a = m; else b = m; } return rgb(h, s, a); }
+  function calc(c, t) {
+    var x = c.map(function (v) { return v / 255; }), mx = Math.max.apply(0, x), mn = Math.min.apply(0, x), d = mx - mn, l = (mx + mn) / 2; if (!d) return null;
+    var s = d / (1 - Math.abs(2 * l - 1)), h = 60 * (mx === x[0] ? ((x[1] - x[2]) / d + 6) % 6 : mx === x[1] ? (x[2] - x[0]) / d + 2 : (x[0] - x[1]) / d + 4), L = lum(x), o;
+    if (s >= .05 && h >= 268 && h <= 318) o = solve(t[0], Math.min(1, s * t[1]), t[5] && L < .05 ? .05 * Math.pow(L / .05, t[5]) : L);
+    else if ((s >= .3 && h >= 5 && h <= 22 && l > .6) || (s >= .25 && s <= .55 && h >= 325 && h <= 345 && l < .5)) o = solve(t[2], Math.min(1, s * t[3]), l > .6 ? Math.pow(L, t[4]) : L);
+    else return null;
+    return o.map(function (v) { return Math.round(v * 255); });
+  }
+  function hex(c) { return c.map(function (v) { return (v < 16 ? '0' : '') + v.toString(16); }).join(''); }
+  function to(c) {   // สีปลายทาง (hex) หรือ '' = ไม่ใช่สีประจำแอป
+    var k = hex(c); if (rev[k]) return '';   // เป็นสีที่แปลงแล้ว
+    if (!(k in fwd)) { var o = calc(c, T[cur].c); fwd[k] = o ? hex(o) : ''; if (o && fwd[k] !== k && !rev[fwd[k]]) rev[fwd[k]] = k; }
+    return fwd[k];
+  }
+  function un(m) { return function (c) { return m[hex(c)] || ''; }; }
+  function num(h) { return [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); }); }
+  var RX6 = /(#|%23)([0-9a-f]{6})(?![\w-])/gi, RX3 = /(#)([0-9a-f]{3})(?=[;"'\s),}!]|$)/gi, RXR = /(rgba?\(\s*)(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?![\d.])/gi;
+  function paint(t, f) {
+    return t.replace(RX6, function (m, p, h) { var o = f(num(h)); return o ? p + o : m; })
+      .replace(RX3, function (m, p, h) { var o = f(num(h.replace(/./g, '$&$&'))); return o ? p + o : m; })
+      .replace(RXR, function (m, p, r, g, b) { var o = f([+r, +g, +b]); return o ? p + num(o).join(', ') : m; });
+  }
+  function css(e, f) { if (e.id === 'sxa-color-css') return; var a = e.textContent, k = keep.get(e), b = f !== to && k && k[1] === a ? k[0] : paint(a, f); if (a !== b) { e.textContent = b; if (f === to) keep.set(e, [a, b]); } }
+  function attr(e, f) {
+    if (e.closest && e.closest('[data-sxc]')) return;
+    for (var i = 0; i < AT.length; i++) { var a = e.getAttribute(AT[i]); if (!a || !/#|rgb/i.test(a)) continue; var b = paint(a, f); if (a !== b) e.setAttribute(AT[i], b); }
+  }
+  var SEL = '[style*="#"],[style*="rgb"],[fill^="#"],[stroke^="#"],[stop-color],style';
+  function one(e, f) { if (e.tagName === 'STYLE') { if (document.readyState !== 'loading' || e.nextSibling) css(e, f); } else attr(e, f); }   // ระหว่างโหลดหน้า ข้ามสไตล์ที่ยังอ่านไม่จบ
+  function tree(r, f) { if (r.nodeType !== 1) return; one(r, f); if (r.firstElementChild) r.querySelectorAll(SEL).forEach(function (e) { one(e, f); }); }
+  function bar() { var m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = T[cur].s[0]; }
+  var ob = new MutationObserver(function (L) {
+    for (var i = 0; i < L.length; i++) { var m = L[i]; if (m.type === 'attributes') attr(m.target, to); else for (var j = 0; j < m.addedNodes.length; j++) tree(m.addedNodes[j], to); }
+    ob.takeRecords();   // ที่เราเพิ่งแก้เอง ไม่ต้องวนซ้ำ
+  });
+  function apply(k) {
+    if (!T[k] || k === cur) return;
+    ob.disconnect(); var root = document.documentElement;
+    if (cur !== 'plum') tree(root, un(rev));   // คืนสีเดิมก่อน
+    cur = k; fwd = {}; rev = {};
+    if (k !== 'plum') { tree(root, to); ob.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: AT }); }
+    bar();
+  }
+  function open() {
+    var o = document.getElementById('sxaColor'); if (o) o.remove();
+    o = document.createElement('div'); o.id = 'sxaColor'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'สีของแอป');
+    o.innerHTML = '<div class="sc-h"><span>สีของแอป</span><button type="button">เสร็จ</button></div><p>แตะเพื่อลองสี เปลี่ยนเฉพาะเครื่องนี้</p><div class="sc-l" role="radiogroup" aria-label="เลือกสี">'
+      + Object.keys(T).map(function (k) { return '<button type="button" role="radio" data-k="' + k + '" aria-checked="' + (k === cur) + '"><i data-sxc style="background:linear-gradient(135deg,' + T[k].s[0] + ' 50%,' + T[k].s[1] + ' 50%)"></i>' + T[k].n + '</button>'; }).join('') + '</div>';
+    o.addEventListener('click', function (e) {
+      if (e.target.closest('.sc-h button')) return o.remove();
+      var b = e.target.closest('[data-k]'); if (!b) return; apply(b.dataset.k); try { localStorage.setItem(KEY, cur); } catch (x) { }
+      o.querySelectorAll('[data-k]').forEach(function (x) { x.setAttribute('aria-checked', x.dataset.k === cur); });
+    });
+    document.body.appendChild(o);
+  }
+  window._sxaColor = open;
+  window.SXC = { open: open, set: apply, get: function () { return cur; } };
+  var k0 = ''; try { k0 = localStorage.getItem(KEY); } catch (e) { } apply(T[k0] ? k0 : DEF);
+  document.addEventListener('DOMContentLoaded', function () { if (cur !== 'plum') tree(document.documentElement, to); });
+})();
+</script>
 </head>
 <body>
 <style id="rs-skel-css">
@@ -10180,7 +10323,7 @@ body:has(#appScreen[style*="display:none"]) #rsSide,body:has(#appScreen[style*="
 
     <div id="loginError" style="background:rgba(231,76,60,.15);border:1px solid #e74c3c;color:#ff8a7e;padding:10px;border-radius:8px;margin-top:4px;font-size:12px;display:none;text-align:left"></div>
   </div>
-  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v1.2 · 2026-12-26</div>
+  <div style="margin-top:18px;font-size:10px;opacity:.5;text-align:center">v1.4 · 2026-12-26</div>
 </div>
 
 <!-- ════════════════ APP SCREEN ════════════════ -->
@@ -10191,7 +10334,7 @@ body:has(#appScreen[style*="display:none"]) #rsSide,body:has(#appScreen[style*="
 <header>
   <button class="icon-btn" onclick="openDrawer()" id="hamburgerBtn" title="เมนู">☰</button>
   <div class="logo-text">Sales-Exclusive-App</div>
-  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v1.2</span>
+  <span class="demo-tag" onclick="if(window._plDiag)_plDiag()" style="cursor:pointer" title="แตะดูสถานะจอสินค้า (เวลาค้าง/ว่าง)">v1.4</span>
   <button class="icon-btn" onclick="globalRefresh()" id="refreshBtn" title="อัพเดทสต็อกล่าสุด">🔄</button>
   <button class="icon-btn" onclick="toggleDark()" id="darkBtn">🌙</button>
   <div class="bell-wrap" id="bellWrap">
@@ -10418,7 +10561,7 @@ body:has(#appScreen[style*="display:none"]) #rsSide,body:has(#appScreen[style*="
   </button>
 
   <div class="drawer-footer">
-    <div style="font-size:10px;color:var(--muted);text-align:center">Sales-Exclusive-App v1.2</div>
+    <div style="font-size:10px;color:var(--muted);text-align:center">Sales-Exclusive-App v1.4</div>
   </div>
 </aside>
 
@@ -12000,6 +12143,8 @@ async function handleGoogleCredential(response) {
     }
 
     const role = parseInt(user['User Role']) || 3;
+    // v1.3: แลกบัตร Google เป็นบัตรผ่านของหลังบ้านก่อนเข้าแอป · ช้าหรือล้ม = เข้าแอปก่อน แล้วแอปขอให้ยืนยันอีกที
+    try { await Promise.race([SXA.login(jwt, email), new Promise(r => setTimeout(r, 12000))]); } catch (e) { console.warn('[login] บัตรผ่าน:', e && e.message); }
     currentUser = buildUserFromRow(user, email, role);
     saveSharedSession(currentUser);
     await enterApp();
@@ -12703,6 +12848,7 @@ function logout() {
   localStorage.removeItem('rattana_session');
   localStorage.removeItem('rattanaUser');
   localStorage.removeItem('rattanaSalesUser');
+  SXA.passClear();
   localStorage.removeItem('rattana_sheet_cache_v2');
   cacheClear();
   // v5.0: also revoke Google session so next user sees account picker
@@ -19932,7 +20078,7 @@ window.showOrdersDiag = async function() {
   const cAge  = g(() => { const c = _memCache && _memCache['orders']; return (c && c.ts) ? Math.round((Date.now() - c.ts) / 1000) + 's' : 'ว่าง'; });
   const when  = g(() => new Date().toLocaleString('th-TH', { hour12: false }));
   const lines = [
-    'Sales-Exclusive-App · ตรวจสอบข้อมูล · v1.2',
+    'Sales-Exclusive-App · ตรวจสอบข้อมูล · v1.4',
     'เวลา: ' + when,
     '──────────────',
     'Role: ' + role + '   คลัง: ' + wh,
@@ -63444,7 +63590,7 @@ window._rtSetDay = function (d) {
      ❌ ห้ามแก้ในไฟล์นี้ — แหล่งจริงคือ D:\Calude\tools\ui-kit\rk-tweak.html ═══ -->
 <!-- v8.750 ด่านกลาง: ต้องลงทะเบียน LINE OA + PDPA ก่อนใช้แอปภายใน (Surat 2026-11-22) -->
 <script id="rs-deltas">
-window.RS_VER='v1.2';window.RS_BASE='';window.RS_PILOT=false;
+window.RS_VER='v1.4';window.RS_BASE='';window.RS_PILOT=false;
 /* ===== Sales-Exclusive-App · deltas — กติกา/หน้าตาที่ต่างจากแอปเดิม (Sales-Exclusive-App) =====
    วางท้ายไฟล์ หลังโค้ดแอปเดิมทั้งหมด · ทับฟังก์ชันเดิมแบบห่อ (wrap) ไม่แก้ข้างใน · ไม่เปลี่ยนหลังบ้าน/คีย์ในเครื่อง
    ทุกข้อเขียนเหตุผล + วันที่ Surat สั่ง */
@@ -66901,7 +67047,7 @@ window.RS_VER='v1.2';window.RS_BASE='';window.RS_PILOT=false;
     ['propose', 'เสนอ', 'navy', '<path d="M12 5v14M5 12h14"/>', /^(สำรวจราคา|เสนอสินค้าใหม่|เสนอราคา|ดูสินค้าทั้งหมด)/],
     ['team', 'ทีม', 'navy', '<circle cx="9" cy="9" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M3.5 19c.5-3 3-5 5.5-5s5 2 5.5 5"/><path d="M14.5 15c2.5-.5 5 1 5.5 4"/>', /^(ทีม|แผนที่ทีม|เป้าคุ้มการส่งทีม|ส่งข้อมูลไม่สำเร็จ)/],
     ['report', 'รายงานสินค้า', 'blue', '<path d="M4 20h16"/><path d="M6 16l4-5 3 3 5-7"/>', /^(รายงานสินค้า)/],
-    ['set', 'ตั้งค่า', 'navy', '<circle cx="12" cy="8" r="4"/><path d="M4 20c1-4 4.5-6 8-6s7 2 8 6"/>', /^(โปรไฟล์ของฉัน|โหลดข้อมูลทั้งหมดใหม่|โหลดสต็อกล่าสุด|สลับโหมด|ติดตั้งแอป|เปิดเลขเตือน|ตั้งค่า|ออกจากระบบ)/],
+    ['set', 'ตั้งค่า', 'navy', '<circle cx="12" cy="8" r="4"/><path d="M4 20c1-4 4.5-6 8-6s7 2 8 6"/>', /^(โปรไฟล์ของฉัน|โหลดข้อมูลทั้งหมดใหม่|โหลดสต็อกล่าสุด|สลับโหมด|สีของแอป|ติดตั้งแอป|เปิดเลขเตือน|ตั้งค่า|ออกจากระบบ)/],
     ['other', 'อื่นๆ', 'navy', '<circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/>', /./]
   ];
   var SKIP = /^หน้าหลัก$/;
@@ -66910,7 +67056,7 @@ window.RS_VER='v1.2';window.RS_BASE='';window.RS_PILOT=false;
       return b.style.display !== 'none' && getComputedStyle(b).display !== 'none';
     }).map(function (b) { var l = b.querySelector('.drawer-item-label'); return { el: b, label: (l ? l.textContent : b.textContent).trim().replace(/\s+/g, ' ') }; })
       .filter(function (x) { return x.label && !SKIP.test(x.label); })
-      .concat([['สำรวจราคา', '_rsKpSurvey'], ['โหลดสต็อกล่าสุด', 'globalRefresh'], ['สลับโหมดมืด / สว่าง', 'toggleDark']].filter(function (x) { return typeof window[x[1]] === 'function'; }).map(function (x) {
+      .concat([['สำรวจราคา', '_rsKpSurvey'], ['โหลดสต็อกล่าสุด', 'globalRefresh'], ['สลับโหมดมืด / สว่าง', 'toggleDark'], ['สีของแอป', '_sxaColor']].filter(function (x) { return typeof window[x[1]] === 'function'; }).map(function (x) {
         return { label: x[0], el: { click: function () { window[x[1]](); }, querySelector: function () { return null; } }, extra: 1 };   // ย้ายมาจากหัวแอป (mockup ไม่มีปุ่มนี้บนหัว)
       }));
   }
@@ -70891,6 +71037,15 @@ window.RS_WN = [
 </script>
 <style id="sxa-css">
 /* จอ "ยังไม่เปิดให้บัญชีนี้ใช้" */
+#sxaVerify{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:2147482000;display:flex;justify-content:center;pointer-events:none;font-family:var(--font-sans,"IBM Plex Sans Thai",sans-serif)}
+#sxaVerify.must{inset:0;align-items:center;padding:24px;pointer-events:auto;background:linear-gradient(150deg,#2a0e31,#501a5e)}
+#sxaVerify .sxa-v{pointer-events:auto;width:100%;max-width:340px;box-sizing:border-box;background:#fff;color:#2a0e31;border:1px solid #dacede;border-radius:22px;padding:18px 20px;text-align:center;box-shadow:0 28px 56px -18px rgba(0,0,0,.5)}
+#sxaVerify b{display:block;font-size:18px;line-height:1.4}
+#sxaVerify p{margin:6px 0 14px;font-size:14px;line-height:1.6;color:#624769;overflow-wrap:anywhere}
+#sxaVerify .sxa-g{display:flex;justify-content:center;min-height:44px;color-scheme:light}
+#sxaVerify i{display:block;font-style:normal;font-size:14px;line-height:1.5;color:#a3123a}
+#sxaVerify i:not(:empty){margin-top:10px}
+#sxaVerify .sxa-v>button{width:100%;min-height:44px;margin-top:8px;border:0;background:none;color:#624769;font:inherit;font-size:15px;font-weight:700}
 #sxaClosed{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:24px;background:linear-gradient(150deg,#2a0e31,#501a5e);font-family:var(--font-sans,"IBM Plex Sans Thai",sans-serif)}
 #sxaClosed .sxa-c{width:100%;max-width:340px;background:#fff;color:#2a0e31;border-radius:22px;padding:26px 22px;text-align:center;box-shadow:0 28px 56px -18px rgba(0,0,0,.5)}
 #sxaClosed img{border-radius:16px;margin-bottom:12px}
