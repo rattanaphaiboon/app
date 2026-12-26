@@ -58,7 +58,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups">
-<title>🧪 ทดลอง · Rattana ยอดหนี้คงค้าง v7.42-LAB</title>
+<title>🧪 ทดลอง · Rattana ยอดหนี้คงค้าง v7.43-LAB</title>
 <link rel="icon" type="image/svg+xml" href="rattana-debt-icon.svg?v=2">
 <link rel="icon" type="image/png" sizes="192x192" href="rattana-debt-icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="180x180" href="rattana-debt-icon-180.png?v=2">
@@ -1067,7 +1067,7 @@ body.dark #debugPanel .actions button:hover{background:var(--navy-light)}
   <header>
     <div class="logo">
       <div class="logo-text">RATTA<span>NA</span></div>
-      <span class="app-ver" style="background:#7a4cc2;color:#fff">v7.42-LAB</span>
+      <span class="app-ver" style="background:#7a4cc2;color:#fff">v7.43-LAB</span>
       <button type="button" class="co-btn" id="btnCompany" onclick="switchCompany()" title="เปลี่ยนบริษัท">Bplus ⇄</button>
     </div>
     <div class="title">
@@ -1506,6 +1506,9 @@ const CONFIG = {
   backendSheetId: '1dAxF4Mz-zhJIVbuJ_Ql126gt08qvVS1wndJD50pqCZI',
   debtApprovalTab: 'DebtApproval',
   orderTab: 'Order',
+  // v7.43: รายการสินค้าในออเดอร์อ่านจาก Supabase (ตาราง sales_orders) ก่อน · ชีท Order = ตัวสำรอง · คีย์นี้เป็นแบบเปิดเผยได้ (publishable)
+  orderSbUrl: 'https://bdshnnnlyptbmogmdgnn.supabase.co/rest/v1/sales_orders',
+  orderSbKey: 'sb_publishable_kGWl-bsh-c0J3NdC88Ss8g_PTy8G1J7',
   creditDays: 7,   // ย้อนหลังกี่วันที่เอามาแสดง
   // v6.11: ชีท export รายการสินค้าต่อบิลจาก ERP — แท็บ DS_DC (บิลขาย DS*/DC*) · IS (ใบลด IS*) · ค้นด้วย gviz where ทีละบิล
   itemsSheetId: '1NO8sHyDxwHTRqgcLFCxq_g_Rr09lfe4gt_odwkIgiB0',
@@ -3973,6 +3976,38 @@ async function loadCreditBills(force){
    ⚠️ เป็นการ "จับให้" ไม่ใช่ของที่แอปขายผูกมา → ต้องติดป้ายบอกเสมอ ห้ามทำให้ดูเหมือน billId จริง
    ⚠️ คอลัมน์ 'วัน' ในชีท Order เป็น TEXT — ต้องเทียบ string (`A >= '2026/08/04'`)
       ❌ ห้ามใช้ `A >= date '...'` gviz จะคืน 0 แถวเงียบๆ โดยไม่ error (พลาดมาแล้ว 10/8) */
+/* v7.43: อ่านออเดอร์จาก Supabase (ผู้ใช้สั่ง 26/12: ชีท Order แทบไม่มีออเดอร์ใหม่เข้าแล้ว คำขอ 25/12 หาไม่เจอ 29 จาก 31)
+   คืนแถวหน้าตาเดียวกับชีท Order (หัวคอลัมน์ไทย) → โค้ดเดิมใช้ต่อได้เลย
+   ⚠️ Supabase ส่งครั้งละไม่เกิน 1,000 แถว → ต้องวนเอาจนครบ ไม่งั้นตัดสิน "ยกเลิกทั้งใบ" ผิดได้
+   บรรทัดร่าง (line_status = draft) ตัดทิ้งถ้าใบนั้นมีบรรทัดที่ยืนยันแล้ว · ถ้ามีแต่ร่างทั้งใบ เก็บไว้แล้วบอกว่ายังไม่ยืนยัน */
+async function crSbOrders(filter){
+  const cols = 'id,order_id,order_date,order_type,product_name,cancelled,quantity,unit,total_amount,shop_code,salesman_code,line_status';
+  const all = [];
+  for (let off = 0; ; off += 1000){
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 15000);
+    let part;
+    try {
+      const res = await fetch(`${CONFIG.orderSbUrl}?select=${cols}&${filter}&order=id.asc&limit=1000&offset=${off}`,
+        { cache:'no-store', signal: ac.signal, headers: { apikey: CONFIG.orderSbKey } });
+      if (!res.ok) throw new Error('Supabase HTTP ' + res.status);
+      part = await res.json();
+    } finally { clearTimeout(tm); }
+    all.push(...part);
+    if (part.length < 1000) break;
+  }
+  const firm = new Set(all.filter(r => r.line_status !== 'draft').map(r => r.order_id));
+  return all.filter(r => r.line_status !== 'draft' || !firm.has(r.order_id)).map(r => ({
+    'วัน': r.order_date, 'รหัสเซลล์': r.salesman_code, 'รหัสร้าน': r.shop_code, 'รูปแบบ': r.order_type,
+    'ชื่อสินค้า': r.product_name, 'ยกเลิก': r.cancelled, 'จำนวน': r.quantity, 'หน่วย': r.unit,
+    'ยอดเงินรวม': r.total_amount, orderId: r.order_id, draft: r.line_status === 'draft',
+  }));
+}
+const crSbIn = (col, arr) => `${col}=in.(${arr.map(x => encodeURIComponent('"' + String(x).replace(/["\\]/g, '') + '"')).join(',')})`;
+async function crSheetOrders(tq){
+  const url = `https://docs.google.com/spreadsheets/d/${CONFIG.backendSheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(CONFIG.orderTab)}&tq=${encodeURIComponent(tq)}`;
+  return parseCsv(await (await fetch(url, { cache:'no-store' })).text());
+}
+
 async function crGuessBills(){
   const q = creditRows.filter(a => !a.billId && a.status !== CR_EXPIRED_ST && a.shopCode && a.smCode);
   if (!q.length) return;
@@ -3985,11 +4020,11 @@ async function crGuessBills(){
   const chunks = [];
   for (let i = 0; i < codes.length; i += 40) chunks.push(codes.slice(i, i + 40));
   try {
-    const sheetUrl = tq => `https://docs.google.com/spreadsheets/d/${CONFIG.backendSheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(CONFIG.orderTab)}&tq=${encodeURIComponent(tq)}`;
     const parts = await Promise.all(chunks.map(async cs => {
       const where = cs.map(c => `H = '${c.replace(/'/g, '')}'`).join(' or ');
       const tq = `select A,E,H,Q,L where (${where}) and A >= '${from}'`;
-      return parseCsv(await (await fetch(sheetUrl(tq), { cache:'no-store' })).text());
+      try { return await crSbOrders(crSbIn('shop_code', cs) + '&order_date=gte.' + encodeURIComponent(from)); }
+      catch(e){ console.warn('crGuessBills → ใช้ชีท:', e.message); return crSheetOrders(tq); }
     }));
     const rows = parts.flat();
     const byKey = {};
@@ -4043,8 +4078,9 @@ async function crCheckCancelled(){
   if (!ids.length) return;
   try {
     const where = ids.map(i => `Q = '${i.replace(/'/g, '')}'`).join(' or ');
-    const url = `https://docs.google.com/spreadsheets/d/${CONFIG.backendSheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(CONFIG.orderTab)}&tq=${encodeURIComponent('select Q,L where ' + where)}`;
-    const rows = parseCsv(await (await fetch(url, { cache:'no-store' })).text());
+    let rows;
+    try { rows = await crSbOrders(crSbIn('order_id', ids)); }
+    catch(e){ console.warn('crCheckCancelled → ใช้ชีท:', e.message); rows = await crSheetOrders('select Q,L where ' + where); }
     const seen = {}, live = {};
     rows.forEach(r => {
       const oid = String(r['orderId'] || '').trim();
@@ -4363,7 +4399,7 @@ function crCardHtml(a){
 }
 
 function crOrderHtml(items){
-  if (!items || !items.length) return '<span class="dcr-q">ไม่พบรายการในชีท Order</span>';
+  if (!items || !items.length) return '<span class="dcr-q">ไม่พบรายการสินค้าของออเดอร์นี้</span>';
   const live = items.filter(it => !it.cancelled);
   if (!live.length) return '<span class="dcr-hot">ยกเลิกทั้งใบแล้ว (' + items.length + ' รายการ)</span>';
   const total = live.reduce((s, it) => s + it.amount, 0);
@@ -4371,7 +4407,7 @@ function crOrderHtml(items){
     `${escapeHtml(it.name || '-')}${it.kind === 'แถม' ? '(แถม)' : ''} <span class="dcr-q">${escapeHtml(it.qty)} ${escapeHtml(it.unit)}</span> <b>฿${fmtBaht(it.amount)}</b>`
   ).join('<span class="dcr-q">, </span>');
   const cx = items.length - live.length;
-  return body + ` <b class="dcr-hot">= ฿${fmtBaht(total)}</b>`
+  return (items.every(it => it.draft) ? '<span class="dcr-hot">เซลล์ยังไม่ยืนยันออเดอร์</span> ' : '') + body + ` <b class="dcr-hot">= ฿${fmtBaht(total)}</b>`
        + (cx ? ` <span class="dcr-q">(ยกเลิก ${cx} รายการ)</span>` : '');
 }
 
@@ -4380,16 +4416,17 @@ async function crLoadOrder(billId){
   if (crOrderCache[billId]) return crOrderCache[billId];
   // ดึงรวมบรรทัดที่ยกเลิกด้วย แล้วค่อยไปแยกแสดง — ไม่งั้นบิลที่ยกเลิกทั้งใบจะขึ้นว่า "ไม่พบรายการ" ซึ่งชวนเข้าใจผิด
   const q = `select A,B,I,K,L,M,N,P where Q = '${billId.replace(/'/g, '')}'`;
-  const url = `https://docs.google.com/spreadsheets/d/${CONFIG.backendSheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(CONFIG.orderTab)}&tq=${encodeURIComponent(q)}`;
-  const res = await fetch(url, { cache: 'no-store' });
-  const txt = await res.text();
-  const items = parseCsv(txt).map(r => ({          // parseCsv คืน object ตามหัวคอลัมน์ที่ gviz ส่งมา
+  let rows = [];
+  try { rows = await crSbOrders(crSbIn('order_id', [billId])); } catch(e){ console.warn('crLoadOrder → ใช้ชีท:', e.message); }
+  if (!rows.length) rows = await crSheetOrders(q);     // ไม่เจอหรือ Supabase ล่ม → ลองชีทเดิม
+  const items = rows.map(r => ({
+    draft: !!r.draft,
     kind: r['รูปแบบ'] || '', name: r['ชื่อสินค้า'] || '',
     qty:  r['จำนวน'] || '',  unit: r['หน่วย'] || '',
     cancelled: !!String(r['ยกเลิก'] || '').trim(),
     amount: Number(String(r['ยอดเงินรวม'] || '').replace(/[^\d.-]/g, '')) || 0,
   })).filter(it => it.name);
-  crOrderCache[billId] = items;
+  if (items.length) crOrderCache[billId] = items;      // ไม่เจอ = ไม่จำไว้ เปิดใหม่จะลองหาอีกครั้ง
   return items;
 }
 
@@ -6501,7 +6538,7 @@ function renderPaidDocList(){
 }
 
 function paidDocsToggleAll(){
-  const cbs = document.querySelectorAll('.paid-doc-cb');
+  const cbs = document.querySelectorAll('.paid-doc-cb:not(:disabled)');   // ข้ามบิลที่ล็อก
   const allChecked = [...cbs].every(c => c.checked);
   cbs.forEach(c => c.checked = !allChecked);
   onDocCheckChange();
