@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Rattana Online Order v5.87</title>
+<title>Rattana Online Order v5.88</title>
 <link rel="icon" type="image/png" href="roo-logo-128.png">
 <link rel="apple-touch-icon" href="roo-logo.png">
 <meta name="apple-mobile-web-app-title" content="Rattana Order">
@@ -1661,7 +1661,7 @@ body.rt-app>.rt-toast-stack{z-index:1100}
 <header>
   <div class="brand">
     <div class="logo-box"><img class="logo-img" id="logoImg" alt=""><span class="logo-ring" id="logoRing"></span></div>
-    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v5.87</i></div>
+    <div class="logo-text">RATTANA<span>ONLINE ORDER</span><i class="ver">v5.88</i></div>
   </div>
   <div class="h-spacer"></div>
   <button class="icon-btn" id="btnRefresh" title="รีเฟรช" onclick="refreshData()">↻</button>
@@ -7259,7 +7259,60 @@ function qUsedCompute(raw, rule, bcMap, shopCode){
   return { ok:!bad.length, err:bad.map(b=>b.src).join(','),
     srcOk:res.length-bad.length, srcAll:res.length,
     pool:sum('pool'), shop:sum('shop'),
+    parts:{ roo:sum('shop',r=>r.src!=='sale'), sale:sum('shop',r=>r.src==='sale') },   /* v5.88 */
     detail:{ bill:sum('shop',r=>r.src==='supa'), today:sum('shop',r=>r.src!=='supa') } };
+}
+/* 🧾 v5.88 (ผู้ใช้สั่ง 26/12: "บิลนอก ROO ต้องหักจากเพดานของร้าน ดูจาก DS DC") — บิลจริงทุกช่องทางของ "ร้านนี้" ตลอดรอบโควต้า ทุกกติกา
+   ใช้ไปของร้าน = มากกว่าระหว่าง (ออเดอร์ ROO, บิลเซลล์รหัส RO…) + บิลเซลล์รหัสอื่น + ที่คีย์แอปขายวันนี้
+     · บิลของออเดอร์ ROO ออกด้วยรหัส ROW/ROH เสมอ → แยกแล้วไม่หักซ้ำ
+   ถามเฉพาะร้านเดียว (ไม่ใช่ทั้งแท็บ) + โหลดเบื้องหลัง ไม่ให้ด่านเดิมช้า · ตอบไม่ทัน = ใช้ยอดล่าสุดที่จำไว้ในเครื่อง / ไม่มี = เท่าเดิม (ด่าน Export DC ของ Picker หักอีกชั้น) */
+const QERP={ key:'', rows:null, ts:0, p:null, err:'' };
+const QERP_KEY='rop_qerp_v1';
+function qErpFetch(codes, name, fromISO){
+  const cs=[...new Set(codes.map(c=>qCode(c).replace(/[^0-9A-Za-z\-]/g,'')).filter(Boolean))].sort();
+  const nm=cs.length?'':clean(name||'').replace(/["\\]/g,'');
+  if(!cs.length && !nm) return Promise.resolve(null);
+  const from=String(fromISO||'').replace(/-/g,'/'), key=(cs.join('|')||('n:'+nm))+'@'+from;
+  if(QERP.key===key && QERP.p) return QERP.p;
+  if(QERP.key===key && QERP.rows && Date.now()-QERP.ts<QCFG.ttl) return Promise.resolve(QERP.rows);
+  if(QERP.key!==key){ QERP.key=key; QERP.rows=null; QERP.ts=0; QERP.err=''; }
+  const p=(async()=>{
+    if(!QERP.rows){ try{ const c=await idbGet(QERP_KEY); if(c && c.key===key && Array.isArray(c.rows) && Date.now()-(+c.ts||0)<2*864e5 && QERP.key===key){ QERP.rows=c.rows; qErpApply(); } }catch(e){} }
+    const tq='select A,C,D,E,H,J,sum(K) where A >= "'+from+'" and '+(cs.length?("C matches '"+cs.join('|')+"'"):('D = "'+nm+'"'))+' group by A,C,D,E,H,J';
+    for(let i=0;i<2;i++){
+      try{
+        const t=await qGviz(QCFG.erpSheet,{sheet:'DS_DC'},tq,QCFG.usedMs);
+        if(t.cols[0]!=='DI_DATE'||t.cols[1]!=='AR_CODE'||t.cols[3]!=='SLMN_CODE'||t.cols[4]!=='TRD_SH_CODE') throw new Error('หัวคอลัมน์ DS_DC ไม่ตรง');
+        if(QERP.key!==key) return null;
+        QERP.rows=t.rows; QERP.ts=Date.now(); QERP.err=''; qErpApply();
+        try{ idbSet(QERP_KEY,{ts:QERP.ts,key,rows:t.rows}); }catch(e){}
+        return t.rows;
+      }catch(e){ QERP.err=String((e&&e.message)||e); console.warn('[quota] บิล DS_DC รอบ '+(i+1)+' ล้ม:',QERP.err); if(QERP.key!==key) return null; }
+    }
+    return QERP.rows;
+  })().finally(()=>{ if(QERP.p===p) QERP.p=null; });
+  QERP.p=p; return p;
+}
+/* ใส่ยอดบิลจริงลงทุกกติกาที่โหลดไว้แล้ว (เรียกซ้ำได้ คิดจาก parts เดิมเสมอ) */
+function qErpApply(){
+  if(!QERP.rows) return;
+  const wantName=clean((currentCustomer||{}).name||''); let ch=false;
+  Object.values(QUOTA.st||{}).forEach(st=>{
+    if(!st.parts) return;
+    const set=new Set(qGrpOf(st.shopCode)), has=!!qCode(st.shopCode);
+    const f=(st.rule.from||'2000/01/01'); let ro=0, other=0;
+    QERP.rows.forEach(r=>{
+      if(qDayKey(r[0])<f) return;
+      if(has ? !set.has(qCode(r[1])) : clean(r[2])!==wantName) return;
+      const p=st.map[qBc(r[4])]||st.map[qBc(r[4]).replace(/^0+/,'')]; if(!p) return;
+      const cs=qToCases(p,qUnitLabel(r[5]),r[6]);
+      if(/^RO/i.test(String(r[3]||'').trim())) ro+=cs; else other+=cs;
+    });
+    const v=Math.max(st.parts.roo, ro)+other+st.parts.sale;
+    st.erp={ ro, other };
+    if(Math.abs(v-st.usedShop)>1e-6){ st.usedShop=v; ch=true; }
+  });
+  if(ch && QUOTA.loaded){ try{ renderProducts(); renderCart(); }catch(e){} }
 }
 async function qUsedFor(rule, bcs, bcMap, shopCode, draftOid){
   const today=qToday(), tISO=today.replace(/\//g,'-');
@@ -7353,6 +7406,7 @@ async function quotaBoot(force){
     const [, capKeys]=await Promise.all([grpP, keysP]);
     if(capKeys) rules.forEach(r=>{ QCAPKEY[r.by+'|'+r.val]=!!capKeys[r.by+'|'+r.val]; });   /* ⚡ v5.18 */
     const codes=[...new Set([].concat(...preps.filter(x=>x.shopCode).map(x=>qGrpOf(x.shopCode))))];
+    if(preps.length){ qErpFetch(codes, (currentCustomer||{}).name, minFrom).catch(()=>null); }   /* 🧾 v5.88 เบื้องหลัง ไม่รอ */
     const [capPre, raw]=await Promise.all([
       codes.length ? qGviz(QCFG.quotaSheet,{sheet:'QuotaShopCap'},'select A,B,C,D,G,H where '+qMatchesClause('B',codes)).then(t=>({rows:t.rows}))
                      .catch(e=>{ console.warn('[quota] เพดานรวบล้ม - ถามทีละกติกา',e&&e.message); return null; })
@@ -7374,11 +7428,13 @@ async function quotaBoot(force){
       const ready = !!(used && cap!=='ERR' && (used.ok || used.srcOk>0));
       if(used && !used.ok && used.srcOk>0) console.warn('[quota] '+rule._k+' : อ่านยอดไม่ครบ (ล้ม: '+used.err+') — ใช้ยอดเท่าที่มี ยอดจริงอาจสูงกว่านี้');
       st[rule._k]={ rule, wh, bcs, map:b.map, prods:b.prods, shopCode, cap:(cap==='ERR'?null:cap),
+        parts:(used?used.parts:null),   /* v5.88 */
         usedShop:(used?used.shop:0), usedAll:(used?used.pool:0), detail:(used?used.detail:null),
         ready, err:(used&&used.err)||'', ts:Date.now() };
     }));
     if(_qKey()!==_qShop){ console.warn('[quota] สลับร้านระหว่างโหลด — ทิ้งยอดของร้านเก่า'); return; }   /* v5.42 */
     QUOTA.rules=rules; QUOTA.st=st; QUOTA.loaded=true; QUOTA.ts=Date.now(); QUOTA.err=''; QUOTA.shop=_qShop;
+    qErpApply();   /* 🧾 v5.88 บิลมาก่อนก็ใส่เลย */
     const on=Object.keys(st).filter(k=>st[k].ready).length;
     QUOTA.loadMs=Date.now()-_t0;   /* ⚡ v5.18: เวลาโหลดทั้งก้อน (ดูใน console) */
     console.log('[quota] พร้อม '+on+'/'+Object.keys(st).length+' แถว · '+(QUOTA.loadMs/1000).toFixed(1)+' วิ',
@@ -7797,6 +7853,7 @@ function quotaInfo(name){
   if(st.detail){
     rows.push(['ร้านนี้สั่ง ROO ไปแล้วรอบนี้', num(st.detail.bill)+' ลัง']);   /* v5.05: ยอดจาก Supabase ไม่ใช่บิล DS_DC */
     if(st.detail.today>0) rows.push(['สั่งวันนี้ (ยังไม่ออกบิล)', num(st.detail.today)+' ลัง']);
+    if(st.erp && st.erp.other>0) rows.push(['ซื้อผ่านเซลล์/หน้าร้านแล้วรอบนี้', num(st.erp.other)+' ลัง']);   /* 🧾 v5.88 */
   }
   if(inCart>0) rows.push(['อยู่ในตะกร้าตอนนี้', num(inCart)+' ลัง']);
   rows.push(['เหลือสั่งได้อีก', (left==null?'ไม่จำกัด':num(Math.max(0,left-inCart))+' ลัง')]);
@@ -9429,6 +9486,11 @@ async function submitOrder(force, skipReco){
       try{ await qRace(Promise.all([quotaBoot(true), (QL.data&&Date.now()-QL.t<QL.ttl)?null:qlFetch(QL.ttl)]), QCFG.gateMs, 'ตรวจโควต้า'); }   /* 🆕 v5.72: รอค่ากลางด้วย ถ้ายังไม่มี (ไม่เกิน gateMs) */
       catch(e){ console.warn('[quota] ข้ามด่าน ปล่อยผ่าน (fail-open):', (e&&e.message)||e); }   /* ⏱ v4.78 */
       finally{ hideSpinner(); }
+    }
+    /* 🧾 v5.88: บิลนอก ROO ของร้านยังโหลดไม่เสร็จ + ในบิลมีสินค้าโควต้า = รอไม่เกิน 10 วิ (ไม่มีสินค้าโควต้า = ไม่รอ) */
+    if(QERP.p && selItems.some(it=>quotaRuleFor(findProduct(it.name)))){
+      showSpinner('กำลังตรวจสอบจำนวนที่สั่งได้...');
+      try{ await qRace(QERP.p, 10000, 'รอบิล DS_DC'); }catch(e){} finally{ hideSpinner(); }
     }
     /* 🔴 v5.05: ในบิลมีสินค้าติดโควต้าที่ยังเช็คยอดไม่เสร็จ = ยังไม่ให้ส่ง (เดิมปล่อยผ่านทั้งใบ) */
     /* 🎟️ v5.08: ยังเช็คไม่เสร็จ = ส่งได้ถ้ากลุ่มนั้นในบิลไม่เกิน QPROV_CS ลัง (เดิม v5.05 ห้ามส่งเลย) */
