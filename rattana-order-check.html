@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>Rattana ตรวจออเดอร์ v1.7</title>
+  <title>Rattana ตรวจออเดอร์ v1.8</title>
   <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.css">
   <script src="https://rattanaphaiboon.github.io/app/rattana-ui/rattana-ui.js" defer></script>
   <style>
@@ -19,6 +19,7 @@
     .oc-segwrap::-webkit-scrollbar{display:none}
     .oc-segwrap .rt-seg{white-space:nowrap}
     @media(min-width:760px){.oc-filters{grid-template-columns:minmax(260px,1.3fr) 1fr;align-items:center}.oc-segwrap{grid-column:1/-1}}
+    .oc-mode{margin:8px 0 12px}
     .oc-shops{padding:0;margin-top:8px;font-size:14px;line-height:1.45}
     .oc-shops .rt-badge{font-size:11.5px}.oc-shops .rt-btn{font-size:13px}
     .rt-page-head .rt-h1{font-size:24px}
@@ -71,7 +72,7 @@
   <div class="rt-bg"><div class="rt-bg-arc"></div><div class="rt-bg-arc"></div></div>
   <main class="rt-container rt-page">
     <header class="rt-glass rt-topbar rt-sticky-top">
-      <a class="rt-app-brand" href="./" data-rt-app-initials="ตร"><span><b>Rattana ตรวจออเดอร์</b><small>v1.7</small></span></a>
+      <a class="rt-app-brand" href="./" data-rt-app-initials="ตร"><span><b>Rattana ตรวจออเดอร์</b><small>v1.8</small></span></a>
       <div class="rt-topbar-end">
         <button id="btnRefresh" class="rt-btn rt-btn-glass rt-btn-icon" type="button" aria-label="โหลดข้อมูลใหม่">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/></svg>
@@ -86,6 +87,11 @@
       <div class="rt-date oc-updated"><span class="rt-date-main"><span data-rt-date="long"></span></span><span class="rt-date-dot"></span><span class="rt-caption" id="updatedAt">กำลังโหลด…</span></div>
       <h1 class="rt-h1">ตรวจออเดอร์</h1>
     </div>
+
+    <div class="oc-segwrap oc-mode"><div class="rt-seg" id="fMode" role="group" aria-label="ชุดออเดอร์">
+      <button type="button" aria-pressed="true" data-m="now">ออเดอร์ปัจจุบัน</button>
+      <button type="button" aria-pressed="false" data-m="archive">เก็บ Order</button>
+    </div></div>
 
     <div class="rt-grid-kpi" id="kpi">
       <div class="rt-glass rt-kpi"><div class="rt-kpi-head"><span class="rt-tile rt-tile-navy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M9 2h6v4H9zM9 12h6M9 16h6"/></svg></span>ร้าน</div><span class="rt-kpi-value" id="kOrders">–</span><span class="rt-kpi-trend" id="kOrdersSub">&nbsp;</span></div>
@@ -119,7 +125,7 @@
 (() => {
   'use strict';
   const SHEET_ID = '10TyWXbsw1_z8EvHES9s9w9BfPZ6j-Wvtw86k9eu_K3Q';   // ชีทสำหรับแอปตรวจออเดอร์ (แชร์แบบมีลิงก์ดูได้)
-  const SHEET_TAB = 'Order';
+  const TAB_NOW = 0, TAB_ARCHIVE = 994053570;   // gid ของแท็บ "Order" และ "เก็บ Order" (เปลี่ยนชื่อแท็บได้ ไม่กระทบ)
   const CHECK_KEY = 'rtOrderCheck:v1';
   const AUTO_REFRESH_SEC = 60;
 
@@ -136,6 +142,10 @@
   let me = { name: '', nickname: '', email: '' };
   let filters = { q: '', date: '', wh: '', status: 'all' };
   let lastLoaded = null;
+  // mode: now = แท็บ Order · archive = แท็บ เก็บ Order (โหลดทีละวัน เพราะข้อมูลสะสมไปเรื่อยๆ)
+  let mode = 'now', loading = false, loadSeq = 0;
+  const savedDate = { now: '', archive: '' };
+  const ARCHIVE = { dates: null, rows: {} };   // dates: [[วันแบบ ISO, ค่าในชีท]] · rows: แถวตามวันที่เคยโหลดแล้ว
 
   /* ───────── check results (saved on this device) ───────── */
   const loadChecks = () => { try { return JSON.parse(localStorage.getItem(CHECK_KEY)) || {}; } catch { return {}; } };
@@ -145,7 +155,7 @@
 
   /* ───────── Google Sheet (gviz JSONP) ───────── */
   let gvizN = 0;
-  function gviz(sheetId, tab, tq, timeoutMs = 20000) {
+  function gviz(sheetId, gid, tq, timeoutMs = 40000) {
     return new Promise((resolve, reject) => {
       const cb = '__ocGviz' + (++gvizN) + '_' + Date.now().toString(36);
       const s = document.createElement('script');
@@ -158,7 +168,7 @@
         resolve(res.table || { cols: [], rows: [] });
       };
       s.onerror = () => { if (!done) { fin(); reject(new Error('อ่านชีทไม่ได้ — ชีทอาจไม่ได้แชร์แบบมีลิงก์ดูได้')); } };
-      s.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=responseHandler:${cb}&sheet=${encodeURIComponent(tab)}&headers=1` + (tq ? '&tq=' + encodeURIComponent(tq) : '');
+      s.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=responseHandler:${cb}&gid=${gid}&headers=1` + (tq ? '&tq=' + encodeURIComponent(tq) : '');
       document.head.appendChild(s);
     });
   }
@@ -173,14 +183,42 @@
     if (typeof v === 'boolean') return v ? 'TRUE' : '';
     return String(v);
   }
-  async function fetchRows() {
-    const tb = await gviz(SHEET_ID, SHEET_TAB, 'select *');
+  async function fetchRows(gid = TAB_NOW, tq = 'select *') {
+    const tb = await gviz(SHEET_ID, gid, tq);
     const heads = tb.cols.map(c => String(c.label || '').trim());
     return (tb.rows || []).map(r => {
       const o = {};
       heads.forEach((h, i) => { if (h) o[h] = cellVal(r.c[i]).trim(); });
       return o;
     }).filter(o => o.orderId || o.billId);
+  }
+  // เลขส่วนของบิลจากทุกวัน (คอลัมน์เดียวเบาๆ) เพราะบิลเดียวอาจมีออเดอร์ข้ามวันหรือข้ามแท็บ
+  const partCache = {};
+  function fetchParts(gid, fresh) {
+    const c = partCache[gid];
+    if (!fresh && c && Date.now() - c.at < 600000) return c.rows;
+    const rows = fetchRows(gid, 'select Q, AE, AZ').catch(e => { console.warn(e); delete partCache[gid]; return []; });
+    partCache[gid] = { at: Date.now(), rows };
+    return rows;
+  }
+  async function fetchArchive(fresh) {
+    if (fresh) { ARCHIVE.dates = null; ARCHIVE.rows = {}; }
+    if (!ARCHIVE.dates) {
+      const q = 'select A, count(Q) group by A';
+      const [a, n] = await Promise.all([gviz(SHEET_ID, TAB_ARCHIVE, q), gviz(SHEET_ID, TAB_NOW, q)]);
+      // ถ้าแท็บถูกลบ Google จะส่งแท็บแรกมาแทนโดยไม่แจ้ง → ต้องไม่โชว์ออเดอร์ปัจจุบันเป็นของเก่า
+      if (a.rows.length && JSON.stringify(a.rows) === JSON.stringify(n.rows)) throw new Error('ไม่พบแท็บ "เก็บ Order" ในชีท');
+      ARCHIVE.dates = a.rows.map(x => cellVal(x.c[0])).filter(Boolean).map(v => [isoDate(v), v]).sort((x, y) => y[0].localeCompare(x[0]));
+    }
+    const ds = ARCHIVE.dates;
+    if (!ds.length) return [];
+    if (filters.date !== '*' && !ds.some(d => d[0] === filters.date)) filters.date = ds[0][0];
+    const key = filters.date;
+    if (!ARCHIVE.rows[key]) {
+      const raw = ds.filter(d => d[0] === key).map(d => `A = '${d[1].replace(/'/g, '')}'`);
+      ARCHIVE.rows[key] = await fetchRows(TAB_ARCHIVE, key === '*' ? 'select *' : `select * where ${raw.join(' or ')}`);
+    }
+    return ARCHIVE.rows[key];
   }
   const pad = n => String(n).padStart(2, '0');
 
@@ -189,12 +227,19 @@
   const packSize = unit => { const m = String(unit || '').match(/[x×]\s*(\d+)/i); return m ? +m[1] : 1; };
   const LINE_KEYS = ['รูปแบบ', 'Barcode', 'ชื่อสินค้า', 'ยกเลิก', 'จำนวน', 'หน่วย', 'ราคา', 'ยอดเงินรวม', 'ส่วนต่างราคา', 'ราคาแนะนำ', 'ราคาขอขาย', 'เหตุผลที่ขอ', 'โปรที่ใช้', 'lineId', 'น้ำหนัก(กก.)', 'สต็อกคลังส่ง(EA)', 'คาดไม่ได้ของ', 'อยู่ในคำแนะนำ', 'ผู้อนุมัติ', 'เวลาอนุมัติ', 'เกินสถิติ', 'ได้แถม', 'แถมเพราะซื้อ', 'โฟกัส', 'เวลายกเลิก'];
 
-  function buildOrders(rows) {
+  function buildOrders(rows, partRows = []) {
     const map = new Map();
     // สถานะอนุมัติ = ปฏิเสธราคา → ไม่เอามารวม (ทั้งแถว และ lineId เดียวกันที่อยู่ในแถวอื่น)
     const isRejected = r => /ปฏิเสธ/.test(r['สถานะอนุมัติ'] || '');
     const rejectedLines = new Set();
     rows.forEach(r => { if (!isRejected(r)) return; if (r.lineId) rejectedLines.add(r.lineId); try { (JSON.parse(r['รายการ'] || '[]') || []).forEach(it => it && it.lineId && rejectedLines.add(it.lineId)); } catch {} });
+    // ส่วน "n/m" นับทั้งบิล (billId) บิลเดียวมีได้หลายออเดอร์ · นับแถวที่ปฏิเสธราคาด้วย เพราะข้อมูลส่วนนั้นมาแล้ว
+    const billParts = new Map();
+    [...rows, ...partRows].forEach(r => {
+      const m = String(r['ส่วน'] || '').match(/(\d+)\s*\/\s*(\d+)/); if (!m) return;
+      const k = r.billId || r.orderId, b = billParts.get(k) || { got: new Set(), of: 0 };
+      b.got.add(+m[1]); b.of = Math.max(b.of, +m[2]); billParts.set(k, b);
+    });
     rows.forEach((r, ri) => {
       if (isRejected(r)) return;
       const id = r.orderId || r.billId;
@@ -204,7 +249,7 @@
           id, date: isoDate(r['วัน']), time: r['เวลา'] || '', email: r.email || '', sale: r['ชื่อ-สกุล'] || '', saleCode: r['รหัสเซลล์'] || '',
           wh: r['คลัง'] || '', shipWh: r['คลังส่ง'] || '', shop: r['ชื่อร้าน'] || '', shopCode: r['รหัสร้าน'] || '',
           due: r['วันกำหนดส่ง'] || '', notes: new Set(), approval: new Set(), pick: new Set(), pickBy: new Set(), pickAt: '',
-          lineMap: new Map(), parts: new Set(), partsTotal: 0, incomplete: false, overStat: false, source: r['ที่มา'] || '', creditReq: r['ขายเชื่อ-reqId'] || '', rowTotal: 0, rowItemsTotal: 0
+          lineMap: new Map(), bills: new Set(), incomplete: false, overStat: false, source: r['ที่มา'] || '', creditReq: r['ขายเชื่อ-reqId'] || '', rowTotal: 0, rowItemsTotal: 0
         };
         map.set(id, o);
       }
@@ -214,8 +259,7 @@
       if (r['แอดมินจัด']) o.pickBy.add(r['แอดมินจัด']);
       if (r['วันสั่งจัด']) o.pickAt = `${isoDate(r['วันสั่งจัด'])} ${r['เวลาสั่งจัด'] || ''}`.trim();
       if (truthy(r['ข้อมูลไม่ครบ'])) o.incomplete = true;
-      const pm = String(r['ส่วน'] || '').match(/(\d+)\s*\/\s*(\d+)/);
-      if (pm) { o.parts.add(+pm[1]); o.partsTotal = Math.max(o.partsTotal, +pm[2]); }
+      o.bills.add(r.billId || r.orderId);
 
       let items = [];
       if (r['รายการ']) { try { const j = JSON.parse(r['รายการ']); if (Array.isArray(j)) items = j; } catch {} }
@@ -266,7 +310,7 @@
 
       const flags = [];
       if (approval.some(a => /รอ/.test(a))) flags.push({ lv: 'warning', t: 'รออนุมัติราคา' });
-      if (o.partsTotal && o.parts.size < o.partsTotal) flags.push({ lv: 'danger', t: `ข้อมูลมาไม่ครบ (ได้ ${o.parts.size}/${o.partsTotal} ส่วน)` });
+      [...o.bills].map(k => billParts.get(k)).filter(b => b && b.got.size < b.of).forEach(b => flags.push({ lv: 'danger', t: `บิลมาไม่ครบ (ได้ ${b.got.size}/${b.of} ส่วน)` }));
       if (o.incomplete) flags.push({ lv: 'danger', t: 'ข้อมูลไม่ครบ' });
       if (o.rowTotal && Math.abs(o.rowTotal - o.rowItemsTotal) > 0.5) flags.push({ lv: 'danger', t: `ยอดหัวบิลไม่ตรงกับรายการ (${money(o.rowTotal)} / ${money(o.rowItemsTotal)})` });
       if (!active.length) flags.push({ lv: 'danger', t: 'ไม่มีรายการสินค้า' });
@@ -306,7 +350,7 @@
     sel.dispatchEvent(new Event('rt:refresh'));
   }
   function refreshFilterOptions() {
-    const dates = [...new Set(ORDERS.map(o => o.date).filter(Boolean))].sort().reverse();
+    const dates = mode === 'archive' ? [...new Set((ARCHIVE.dates || []).map(d => d[0]))] : [...new Set(ORDERS.map(o => o.date).filter(Boolean))].sort().reverse();
     if (!filters.date || (filters.date !== '*' && !dates.includes(filters.date))) filters.date = dates[0] || '*';
     fillSelect($('#fDate'), [...dates.map(d => [d, RattanaUI.formatDate(d, 'short') || d]), ['*', 'ทุกวัน']], filters.date);
     const whs = [...new Set(ORDERS.map(o => o.shipWh).filter(Boolean))].sort();
@@ -360,7 +404,7 @@
     $('#kFlag').textContent = fmtNum(b.flag);
     $('#kTotal').textContent = money(sum(s => s.total));
     $('#kTotalSub').textContent = `${fmtNum(sum(s => s.n))} รายการ · ${fmtNum(sum(s => s.weight), 1)} กก.`;
-    try { RattanaUI.setBadge(b.flag); } catch {}
+    if (mode === 'now') try { RattanaUI.setBadge(b.flag); } catch {}
   }
 
   function shopRow(s) {
@@ -370,6 +414,7 @@
   }
 
   function render() {
+    if (loading && !ORDERS.length) return;   // ยังโหลดไม่เสร็จ อย่าเพิ่งบอกว่าไม่มีออเดอร์
     const all = groupShops(filtered());
     renderKpi(all);
     SHOPS = filters.status === 'all' ? all : all.filter(s => shopBucket(s) === filters.status);
@@ -378,7 +423,7 @@
     $('#resultInfo').textContent = ORDERS.length ? `แสดง ${SHOPS.length} ร้าน · เรียงตามชื่อ ก-ฮ` : '';
     if (!SHOPS.length) {
       selKey = ''; paneSig = ''; pane.remove(); box.innerHTML = '';
-      try { RattanaUI.state(box, ORDERS.length ? 'search' : 'empty', ORDERS.length ? { title: 'ไม่พบร้านตามเงื่อนไข', message: 'ลองเปลี่ยนวัน คลัง สถานะ หรือคำค้นหา' } : { title: 'ยังไม่มีออเดอร์ในชีท' }); }
+      try { RattanaUI.state(box, ORDERS.length ? 'search' : 'empty', ORDERS.length ? { title: 'ไม่พบร้านตามเงื่อนไข', message: 'ลองเปลี่ยนวัน คลัง สถานะ หรือคำค้นหา' } : { title: mode === 'archive' ? 'ยังไม่มีออเดอร์ใน เก็บ Order' : 'ยังไม่มีออเดอร์ในชีท' }); }
       catch { box.innerHTML = '<p class="rt-muted">ไม่พบร้าน</p>'; }
       return;
     }
@@ -513,43 +558,61 @@
   }
 
   /* ───────── load ───────── */
-  let loading = false;
   async function load(manual) {
-    if (loading) return; loading = true;
+    const seq = ++loadSeq, archive = mode === 'archive'; loading = true;
     const btn = $('#btnRefresh');
     if (manual) RattanaUI.setLoading(btn, true);
     try {
-      const rows = await fetchRows();
-      ORDERS = buildOrders(rows);
-      lastLoaded = new Date();
-      $('#updatedAt').textContent = `อัปเดตล่าสุด ${RattanaUI.formatTime(lastLoaded)} · ${rows.length} แถวในชีท`;
+      const [rows, ...parts] = await Promise.all([archive ? fetchArchive(manual) : fetchRows(), fetchParts(TAB_ARCHIVE, manual), ...(archive ? [fetchParts(TAB_NOW, manual)] : [])]);
+      if (seq !== loadSeq) return;   // ระหว่างโหลดมีการสลับแท็บหรือวัน → ทิ้งผลเก่า
+      ORDERS = buildOrders(rows, parts.flat());
+      lastLoaded = new Date(); loading = false;
+      $('#updatedAt').textContent = `อัปเดตล่าสุด ${RattanaUI.formatTime(lastLoaded)} · ${fmtNum(rows.length)} แถวในชีท`;
       refreshFilterOptions();
       render();
       if (manual) RattanaUI.toast('อัปเดตเรียบร้อย', { type: 'success' });
     } catch (e) {
+      if (seq !== loadSeq) return;
       console.error(e);
       if (!ORDERS.length) {
         const box = $('#list'); box.removeAttribute('data-rt-skeleton'); box.innerHTML = '';
-        RattanaUI.state(box, 'error', { title: 'โหลดออเดอร์ไม่สำเร็จ', message: (e.message || 'error') + ' — ตรวจอินเทอร์เน็ตแล้วลองใหม่', retry: () => load(true) });
+        $('#resultInfo').textContent = '';
+        RattanaUI.state(box, 'error', { title: 'โหลดออเดอร์ไม่สำเร็จ', message: (e.message || 'error') + ' ตรวจอินเทอร์เน็ตแล้วลองใหม่', retry: () => load(true) });
         $('#updatedAt').textContent = 'โหลดไม่สำเร็จ';
-      } else if (manual) RattanaUI.toast('โหลดข้อมูลใหม่ไม่สำเร็จ — แสดงข้อมูลเดิม', { type: 'error' });
+      } else if (manual) RattanaUI.toast('โหลดข้อมูลใหม่ไม่สำเร็จ แสดงข้อมูลเดิม', { type: 'error' });
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
       if (manual) RattanaUI.setLoading(btn, false);
     }
+  }
+  // ล้างของเดิมออกก่อน กันดูออเดอร์ผิดชุดระหว่างรอ
+  function reload() {
+    ORDERS = []; SHOPS = []; selKey = ''; paneSig = ''; pane.remove();
+    ['#kOrders', '#kWait', '#kFlag', '#kTotal'].forEach(k => { $(k).textContent = '–'; });
+    ['#kOrdersSub', '#kWaitSub', '#kTotalSub'].forEach(k => { $(k).textContent = '\u00a0'; });
+    $('#list').removeAttribute('data-rt-skeleton'); $('#list').innerHTML = '';
+    $('#resultInfo').textContent = 'กำลังโหลดออเดอร์…';
+    load(false);
+  }
+  function setMode(m) {
+    if (m === mode) return;
+    savedDate[mode] = filters.date; mode = m; filters.date = savedDate[m];
+    $('#fMode').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m ? 'true' : 'false'));
+    reload();
   }
 
   function bind() {
     $('#q').addEventListener('input', e => { filters.q = e.target.value; render(); });
     $('#q').addEventListener('rt:scan', e => { filters.q = $('#q').value; render(); });
-    $('#fDate').addEventListener('change', e => { filters.date = e.target.value; render(); });
+    $('#fDate').addEventListener('change', e => { filters.date = e.target.value; if (mode === 'archive') reload(); else render(); });
+    $('#fMode').addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) setMode(b.dataset.m); });
     $('#fWh').addEventListener('change', e => { filters.wh = e.target.value; render(); });
     $('#fStatus').addEventListener('click', e => {
       const b = e.target.closest('button[data-k]'); if (!b) return;
       $('#fStatus').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
       filters.status = b.dataset.k; render();
     });
-    document.querySelector('[data-rt-bell]').addEventListener('click', () => $('#fStatus [data-k="flag"]').click());
+    document.querySelector('[data-rt-bell]').addEventListener('click', () => { setMode('now'); $('#fStatus [data-k="flag"]').click(); });
     $('#list').addEventListener('click', e => { const c = e.target.closest('.oc-shop'); if (c) selectShop(c.dataset.key); });
     pane.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) paneAction(b.dataset.act); });
     pane.addEventListener('change', e => { const it = e.target.closest('.oc-it'); const o = it && ORDERS.find(x => x.id === it.dataset.order); if (o) setTicks([[o, it.dataset.line]], e.target.checked); });
@@ -558,8 +621,8 @@
     const setTop = () => document.documentElement.style.setProperty('--oc-top', ($('.rt-topbar').offsetHeight + 10) + 'px');
     setTop(); new ResizeObserver(setTop).observe($('.rt-topbar'));
     $('#btnRefresh').addEventListener('click', () => load(true));
-    setInterval(() => { if (!document.hidden) load(false); }, AUTO_REFRESH_SEC * 1000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && lastLoaded && Date.now() - lastLoaded > 30000) load(false); });
+    setInterval(() => { if (!document.hidden && !loading && mode === 'now') load(false); }, AUTO_REFRESH_SEC * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !loading && mode === 'now' && lastLoaded && Date.now() - lastLoaded > 30000) load(false); });
     window.addEventListener('storage', e => { if (e.key === CHECK_KEY) { CHECKS = loadChecks(); render(); } });
   }
 
