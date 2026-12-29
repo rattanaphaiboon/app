@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#EEF1F6">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="app-version" content="1.4"> <!-- เลขเวอร์ชันแก้ที่นี่ที่เดียว ปุ่มอัปเดตแอปอ่านจากบรรทัดนี้ -->
+<meta name="app-version" content="1.5"> <!-- เลขเวอร์ชันแก้ที่นี่ที่เดียว ปุ่มอัปเดตแอปอ่านจากบรรทัดนี้ -->
 <title>Rattana สรุปตัดหนี้</title>
 <!-- หน้าตาเป็นของแอปเอง ไม่ใช้ Rattana CI · สองไฟล์นี้ใช้แค่ล็อกอินบริษัท -->
 <link rel="stylesheet" href="https://rattanaphaiboon.github.io/app/rattana-ui/parts/user.css">
@@ -223,6 +223,16 @@ const spin = on => { $('reload').disabled = on; $('reload').classList.toggle('sp
 
 let DB = null, cur = null, view = 'day', user = null, UP = { months: {}, stmt: {}, all: {} };
 
+/* ประเภทเงินเข้า อ่านจาก Description ของ Statement · CL/TR เป็นรหัสของบัญชี 0574 (CL = เช็คเคลียร์ริ่ง, TR = โอน) · BR ยังไม่รู้ความหมาย จึงเป็น "ไม่ระบุ" */
+const KINDS = [['cash', 'เงินสด'], ['tran', 'เงินโอน'], ['chq', 'เช็ค'], ['oth', 'ไม่ระบุ']], kindName = Object.fromEntries(KINDS);
+function kindOf(desc) {
+  const s = String(desc).trim();
+  if (/^CL$/i.test(s) || /เช็ค|cheque/i.test(s)) return 'chq';
+  if (/cash deposit|เงินสด/i.test(s)) return 'cash';
+  if (/^TR$/i.test(s) || /transfer|โอน/i.test(s)) return 'tran';
+  return 'oth';
+}
+const kindsOf = t => KINDS.filter(([k]) => k !== 'oth' || t.oth);   // คอลัมน์ "ไม่ระบุ" ขึ้นเฉพาะเมื่อมียอด
 function build(months, stmt) {
   const days = {}, issues = [], reps = new Set();
   const cell = (k, code) => ((days[k] ??= {})[code] ??= { code, inv: [], bank: [] });
@@ -235,7 +245,7 @@ function build(months, stmt) {
     if (d && d.k < first) continue;                                   // ตัดหนี้ก่อนช่วงของไฟล์
     if (!d || a === null || !codeOf[m[1]]) { bad(`โอน ${date} · ${tag}`, a, 'อ่านวันที่ตัด ยอดเงิน หรือรหัสเซลส์ไม่ได้'); continue; }
     if (d.short) { bad(`โอน ${date} · ${tag}`, a, `ปีเป็นเลข 2 หลัก จึงไม่นับเข้าวันที่ ${dmy(d.k)}`, d.k); continue; }
-    cell(d.k, codeOf[m[1]]).bank.push({ date, desc, bank, a });
+    cell(d.k, codeOf[m[1]]).bank.push({ date, desc, bank, a, kind: kindOf(desc) });
   }
 
   const sum = l => l.reduce((s, x) => s + x.a, 0);
@@ -243,10 +253,11 @@ function build(months, stmt) {
   for (const k of Object.keys(days).sort()) {
     const rows = Object.values(days[k]).sort((a, b) => a.code.localeCompare(b.code)).map(c => {
       const o = { ...c, short: shortOf(c.code), cut: sum(c.inv), inBank: sum(c.bank) };
+      for (const [k] of KINDS) o[k] = sum(c.bank.filter(b => b.kind === k));
       o.diff = o.inBank - o.cut;
       return o;
     });
-    const t = {}; for (const f of ['cut', 'inBank', 'diff']) t[f] = rows.reduce((s, r) => s + r[f], 0);
+    const t = {}; for (const f of ['cut', 'inBank', 'diff', ...KINDS.map(x => x[0])]) t[f] = rows.reduce((s, r) => s + r[f], 0);
     out[k] = { k, rows, t, bills: rows.reduce((s, r) => s + r.inv.length, 0) };
   }
   return { days: out, keys: Object.keys(out).sort().reverse(), issues, first };
@@ -262,7 +273,7 @@ const badge = r => { const [c, t] = status(r); return `<span class="bd ${c}">${t
 const kpi = (label, val, sub, c = '') => `<div class="card st ${c}"><div class="t">${label}</div><span class="n">${val}</span><span class="s">${sub}</span></div>`;
 
 function viewDay() {
-  const D = DB.days[cur], t = D.t, none = D.rows.filter(r => !r.inBank).length;
+  const D = DB.days[cur], t = D.t, K = kindsOf(t), none = D.rows.filter(r => !r.inBank).length;
   $('view').innerHTML = `
   <div class="stats">
     ${kpi('จำนวนเงินที่ตัด', baht(t.cut), `${D.bills.toLocaleString()} บิล · ${D.rows.length} เซลส์`)}
@@ -270,29 +281,30 @@ function viewDay() {
     ${kpi('ผลต่าง', baht(t.diff), t.diff < 0 ? 'เงินขาดจากยอดตัด' : t.diff > 0 ? 'เงินเกินจากยอดตัด' : 'ตรงกับยอดตัด', t.diff < 0 ? 'bad' : t.diff ? '' : 'c1')}
   </div>
   <section class="card tcard" style="--n:${D.rows.length}">
-    <header><div><h2>สรุปตัดหนี้คอลเกต ${wday(cur)}ที่ ${dmy(cur)}</h2><p class="cap">กดแถวเพื่อดูบิลและรายการเงินเข้าของเซลส์คนนั้น</p></div></header>
+    <header><div><h2>สรุปตัดหนี้คอลเกต ${wday(cur)}ที่ ${dmy(cur)}</h2><p class="cap">กดแถวเพื่อดูบิลและรายการเงินเข้าของเซลส์คนนั้น</p><p class="cap m-only">${K.map(([k, n]) => `${n} ${baht(t[k])}`).join(' · ')}</p></div></header>
     <div class="wrap"><table class="tb ds-table">
-      <thead><tr><th>พนักงานขาย</th><th class="r">เงินที่ตัด<span class="m-only">เข้าแบงค์</span></th><th class="r m-hide">เข้าแบงค์</th><th class="r m-last">ผลต่าง</th><th class="m-hide">สถานะ</th></tr></thead>
+      <thead><tr><th>พนักงานขาย</th><th class="r">เงินที่ตัด<span class="m-only">เข้าแบงค์</span></th>${K.map(x => `<th class="r m-hide">${x[1]}</th>`).join('')}<th class="r m-hide">รวมเข้าแบงค์</th><th class="r m-last">ผลต่าง</th><th class="m-hide">สถานะ</th></tr></thead>
       <tbody>${D.rows.map(r => `<tr tabindex="0" data-code="${esc(r.code)}">
         <td><b>${esc(r.code)}</b><div class="sub">${esc(r.short)} · ${r.inv.length} บิล</div></td>
-        <td class="r">${dash(r.cut)}<div class="sub m-only">${dash(r.inBank)}</div></td><td class="r m-hide">${dash(r.inBank)}</td>
+        <td class="r">${dash(r.cut)}<div class="sub m-only">${dash(r.inBank)}</div></td>${K.map(x => `<td class="r m-hide">${dash(r[x[0]])}</td>`).join('')}<td class="r m-hide">${dash(r.inBank)}</td>
         <td class="r m-last ${cls(r.diff)}">${baht(r.diff)}</td><td class="m-hide">${badge(r)}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><td>รวม</td><td class="r">${baht(t.cut)}<div class="sub m-only">${baht(t.inBank)}</div></td><td class="r m-hide">${baht(t.inBank)}</td><td class="r m-last ${cls(t.diff)}">${baht(t.diff)}</td><td class="m-hide"></td></tr></tfoot>
+      <tfoot><tr><td>รวม</td><td class="r">${baht(t.cut)}<div class="sub m-only">${baht(t.inBank)}</div></td>${K.map(x => `<td class="r m-hide">${baht(t[x[0]])}</td>`).join('')}<td class="r m-hide">${baht(t.inBank)}</td><td class="r m-last ${cls(t.diff)}">${baht(t.diff)}</td><td class="m-hide"></td></tr></tfoot>
     </table></div>
   </section>`;
 }
 function viewAll() {
+  const K = kindsOf({ oth: DB.keys.some(k => DB.days[k].t.oth) });
   $('view').innerHTML = `<section class="card tcard" style="--n:${DB.keys.length}"><header><div><h2>ทุกวันที่มีข้อมูล</h2><p class="cap">${dmy(DB.first)} ถึง ${dmy(DB.keys[0])} · กดแถวเพื่อเปิดวันนั้น</p></div></header>
-  <div class="wrap"><table class="tb ds-table t-all"><thead><tr><th>วันที่ตัด</th><th class="r">เงินที่ตัด<span class="m-only">เข้าแบงค์</span></th><th class="r m-hide">เข้าแบงค์</th><th class="r m-last">ผลต่าง</th><th class="m-hide">สถานะ</th></tr></thead>
-  <tbody>${DB.keys.map(k => { const D = DB.days[k], t = D.t; return `<tr tabindex="0" data-day="${k}"><td><b>${dmy(k)}</b><div class="sub">${wday(k)} · ${D.bills} บิล</div></td><td class="r">${dash(t.cut)}<div class="sub m-only">${dash(t.inBank)}</div></td><td class="r m-hide">${dash(t.inBank)}</td><td class="r m-last ${cls(t.diff)}">${baht(t.diff)}</td><td class="m-hide">${badge({ ...t, bills: D.bills })}</td></tr>`; }).join('')}</tbody></table></div></section>`;
+  <div class="wrap"><table class="tb ds-table t-all"><thead><tr><th>วันที่ตัด</th><th class="r">เงินที่ตัด<span class="m-only">เข้าแบงค์</span></th>${K.map(x => `<th class="r m-hide">${x[1]}</th>`).join('')}<th class="r m-hide">รวมเข้าแบงค์</th><th class="r m-last">ผลต่าง</th><th class="m-hide">สถานะ</th></tr></thead>
+  <tbody>${DB.keys.map(k => { const D = DB.days[k], t = D.t; return `<tr tabindex="0" data-day="${k}"><td><b>${dmy(k)}</b><div class="sub">${wday(k)} · ${D.bills} บิล</div></td><td class="r">${dash(t.cut)}<div class="sub m-only">${dash(t.inBank)}</div></td>${K.map(x => `<td class="r m-hide">${dash(t[x[0]])}</td>`).join('')}<td class="r m-hide">${dash(t.inBank)}</td><td class="r m-last ${cls(t.diff)}">${baht(t.diff)}</td><td class="m-hide">${badge({ ...t, bills: D.bills })}</td></tr>`; }).join('')}</tbody></table></div></section>`;
 }
 const mini = (heads, rows) => rows.length ? `<div class="wrap"><table class="tb ds-mini"><thead><tr>${heads.map((h, i) => `<th${i === heads.length - 1 ? ' class="r"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${i === r.length - 1 ? ' class="r"' : ''}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="cap">ไม่มีรายการ</p>';
 function detail(code) {
   const r = DB.days[cur].rows.find(x => x.code === code); if (!r) return;
   const line = (l, v) => `<span>${l}</span><b>${baht(v)}</b>`;
   popup({ title: `${code} · ${r.short}`, message: `ตัดหนี้ ${wday(cur)}ที่ ${dmy(cur)}`, content: `
-    <div class="ds-sum">${line('เงินเข้าแบงค์', r.inBank)}${line('หัก จำนวนเงินที่ตัด', r.cut)}<span class="t">ผลต่าง</span><b class="t ${cls(r.diff)}">${baht(r.diff)}</b></div>
-    <h3 class="ds-sec">เงินเข้าแบงค์ ${r.bank.length} รายการ</h3>${mini(['วันที่โอน', 'รายการ', 'ยอดเงิน'], r.bank.map(b => [esc(b.date), `${esc(b.desc)}<div class="sub">${esc(b.bank)}</div>`, baht(b.a)]))}
+    <div class="ds-sum">${KINDS.filter(([k]) => r[k]).map(([k, n]) => line(n, r[k])).join('')}${line('รวมเงินเข้าแบงค์', r.inBank)}${line('หัก จำนวนเงินที่ตัด', r.cut)}<span class="t">ผลต่าง</span><b class="t ${cls(r.diff)}">${baht(r.diff)}</b></div>
+    <h3 class="ds-sec">เงินเข้าแบงค์ ${r.bank.length} รายการ</h3>${mini(['วันที่เข้า', 'ประเภท', 'ยอดเงิน'], r.bank.map(b => [esc(b.date), `<b>${kindName[b.kind]}</b><div class="sub">${esc(b.desc)} · ${esc(b.bank)}</div>`, baht(b.a)]))}
     <h3 class="ds-sec">บิลที่ตัด ${r.inv.length} บิล</h3>${mini(['บิล', 'ลูกค้า', 'เงินที่เก็บ'], r.inv.map(b => [`${esc(b.no)}<div class="sub">${esc(b.date)}</div>`, esc(b.cust), baht(b.a) + (b.full !== b.a ? `<div class="sub">บิลเต็ม ${baht(b.full)}</div>` : '')]))}` });
 }
 function viewCheck() {
@@ -315,13 +327,13 @@ function go(k) { cur = k; view = 'day'; const s = $('day'); s.value = k; render(
 
 function paper() {
   const D = DB.days[cur], t = D.t, n = new Date(), v = s => s ? baht(s) : '';
-  const cols = `<colgroup>${[18, 19, 19, 17, 27].map(w => `<col style="width:${w}%">`).join('')}</colgroup>`;
+  const K = kindsOf(t), cols = `<colgroup>${(t.oth ? [12, 12, 11, 11, 11, 10, 12, 11, 10] : [13, 13, 12, 12, 12, 13, 12, 13]).map(w => `<col style="width:${w}%">`).join('')}</colgroup>`;
   const who = user ? `${user.name || user.email || ''}${user.nickname ? ` (${user.nickname})` : ''}` : '';
   const rows = [...D.rows]; while (rows.length < 10) rows.push(null);
   $('paper').innerHTML = `<h1>บริษัท อาร์พีบี ดิสทริบิวชั่น จำกัด</h1><h2>สรุปตัดหนี้คอลเกต ${wday(cur)}ที่ ${dmy(cur)}</h2>
-  <table>${cols}<thead><tr><th>รหัสพนักงาน</th><th>จำนวนเงินที่ตัด</th><th>เงินเข้าแบงค์</th><th>ผลต่าง</th><th>หมายเหตุ</th></tr></thead>
-  <tbody>${rows.map(r => r ? `<tr><td class="c">${esc(r.code)}</td><td>${baht(r.cut)}</td><td>${v(r.inBank)}</td><td>${baht(r.diff)}</td><td></td></tr>` : `<tr>${'<td></td>'.repeat(5)}</tr>`).join('')}</tbody></table>
-  <div class="bottom"><table>${cols}<tr><td class="c">รวม</td><td>${baht(t.cut)}</td><td>${baht(t.inBank)}</td><td>${baht(t.diff)}</td><td></td></tr></table></div>
+  <table>${cols}<thead><tr><th>รหัสพนักงาน</th><th>จำนวนเงินที่ตัด</th>${K.map(x => `<th>${x[1]}</th>`).join('')}<th>รวมเข้าแบงค์</th><th>ผลต่าง</th><th>หมายเหตุ</th></tr></thead>
+  <tbody>${rows.map(r => r ? `<tr><td class="c">${esc(r.code)}</td><td>${baht(r.cut)}</td>${K.map(x => `<td>${v(r[x[0]])}</td>`).join('')}<td>${v(r.inBank)}</td><td>${baht(r.diff)}</td><td></td></tr>` : `<tr>${'<td></td>'.repeat(5 + K.length)}</tr>`).join('')}</tbody></table>
+  <div class="bottom"><table>${cols}<tr><td class="c">รวม</td><td>${baht(t.cut)}</td>${K.map(x => `<td>${baht(t[x[0]])}</td>`).join('')}<td>${baht(t.inBank)}</td><td>${baht(t.diff)}</td><td></td></tr></table></div>
   <div class="foot"><span>พิมพ์โดย ${esc(who)}</span><span>${APP.name} ${APP.ver}</span><span>${n.getFullYear()}-${p2(n.getMonth() + 1)}-${p2(n.getDate())} ${p2(n.getHours())}:${p2(n.getMinutes())}</span></div>`;
 }
 
